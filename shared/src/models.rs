@@ -4,7 +4,7 @@ use std::str::FromStr;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
 pub struct Product {
     pub id: Uuid,
     pub name: String,
@@ -22,7 +22,7 @@ impl std::fmt::Display for Product {
     }
 }
 
-#[derive(Serialize, Deserialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct ProductInput {
     pub name: String,
     pub description: String,
@@ -33,20 +33,20 @@ pub struct ProductInput {
     pub details: Vec<ProductDetailsInput>,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
 pub struct ProductDetails {
     pub product_id: Uuid,
     pub detail_name: String,
     pub detail_value: String,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
 pub struct ProductDetailsInput {
     pub detail_name: String,
     pub detail_value: String,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProductType {
     PhysicalGood,
@@ -74,7 +74,7 @@ impl FromStr for ProductType {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
 pub struct Customer {
     pub id: Uuid,
     pub first_name: String,
@@ -93,7 +93,7 @@ impl std::fmt::Display for Customer {
     }
 }
 
-#[derive(Serialize, Deserialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct CustomerInput {
     pub first_name: String,
     pub last_name: String,
@@ -105,51 +105,36 @@ pub struct CustomerInput {
     pub details: Vec<CustomerDetailsInput>,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
 pub struct CustomerDetails {
     pub customer_id: Uuid,
     pub detail_name: String,
     pub detail_value: String,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
 pub struct CustomerDetailsInput {
     pub detail_name: String,
     pub detail_value: String,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
-pub struct UploadResponse {
-    pub url: String,
-}
-
 #[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
 pub struct SaleItem {
     pub id: Uuid,
-    pub sale_id: Option<Uuid>, // New field, optional for now to support legacy items? Or should be linking to parent Sale.
+    pub sale_id: Option<Uuid>,
     pub product_id: Uuid,
     pub customer_id: Option<Uuid>,
     pub date_of_sale: DateTime<Utc>,
     pub quantity: i64,
     pub discount: i64,
     pub total_cents: i64,
-    pub total_resolved: i64, // Amount resolved in cents
+    pub total_resolved: i64,
     pub note: Option<String>,
     pub product_name: Option<String>,
     pub price_per_item: Option<i64>,
 }
 
-impl std::fmt::Display for SaleItem {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(name) = &self.product_name {
-            write!(f, "{}x {}", self.quantity, name)
-        } else {
-            write!(f, "{}x Product {}", self.quantity, self.product_id)
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize, ToSchema, Debug)]
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct SaleItemInput {
     pub sale_id: Option<Uuid>,
     pub product_id: Uuid,
@@ -158,37 +143,8 @@ pub struct SaleItemInput {
     pub quantity: i64,
     pub discount: i64,
     pub total_cents: i64,
-    pub total_resolved: i64, // Amount resolved in cents
+    pub total_resolved: i64,
     pub note: Option<String>,
-}
-
-#[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
-#[serde(rename_all = "snake_case")]
-pub enum SalesChannel {
-    Mobile,
-    Web,
-}
-
-impl std::fmt::Display for SalesChannel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            SalesChannel::Mobile => "mobile",
-            SalesChannel::Web => "web",
-        };
-        write!(f, "{}", s)
-    }
-}
-
-impl FromStr for SalesChannel {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "mobile" => Ok(SalesChannel::Mobile),
-            "web" => Ok(SalesChannel::Web),
-            _ => Err(()),
-        }
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
@@ -196,6 +152,7 @@ pub struct Sale {
     pub id: Uuid,
     pub customer_id: Option<Uuid>,
     pub date_and_time: DateTime<Utc>,
+    #[schema(no_recursion)]
     pub sale_items: Vec<SaleItem>,
     pub total_cents: i64,
     pub discount: i64,
@@ -203,17 +160,11 @@ pub struct Sale {
     pub sales_channel: SalesChannel,
     pub staff_responsible: Uuid,
     pub company_branch: String,
-    pub car_number: String,
+    pub car_number: Option<String>,
     pub receipt_number: String,
 }
 
-impl std::fmt::Display for Sale {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Sale #{}", self.receipt_number)
-    }
-}
-
-#[derive(Serialize, Deserialize, ToSchema, Debug)]
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct SaleInput {
     pub customer_id: Option<Uuid>,
     pub date_and_time: DateTime<Utc>,
@@ -228,37 +179,86 @@ pub struct SaleInput {
     pub receipt_number: String,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
-pub struct Staff {
-    pub id: Uuid,
-    pub first_name: String,
-    pub last_name: String,
-    pub mobile_number: String,
-    pub photo_link: String,
-    pub staff_id: String,
-    pub username: String,
-    pub password_hash: String,
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SalesChannel {
+    InStore,
+    Online,
+    Reseller,
+    Mobile,
+    Web,
 }
 
-impl std::fmt::Display for Staff {
+impl std::fmt::Display for SalesChannel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {}", self.first_name, self.last_name)
+        write!(
+            f,
+            "{}",
+            match self {
+                SalesChannel::InStore => "in_store",
+                SalesChannel::Online => "online",
+                SalesChannel::Reseller => "reseller",
+                SalesChannel::Mobile => "mobile",
+                SalesChannel::Web => "web",
+            }
+        )
     }
 }
 
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct StaffInput {
-    pub id: Option<Uuid>,
+impl FromStr for SalesChannel {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "in_store" => Ok(SalesChannel::InStore),
+            "online" => Ok(SalesChannel::Online),
+            "reseller" => Ok(SalesChannel::Reseller),
+            "mobile" => Ok(SalesChannel::Mobile),
+            "web" => Ok(SalesChannel::Web),
+            _ => Err(()),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
+pub struct Staff {
+    pub id: Uuid,
+    pub staff_id: String,
     pub first_name: String,
     pub last_name: String,
     pub mobile_number: String,
     pub photo_link: String,
+    pub username: String,
+    #[serde(skip_serializing)]
+    pub password_hash: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct StaffInput {
+    pub id: Option<Uuid>,
     pub staff_id: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub mobile_number: String,
+    pub photo_link: String,
     pub username: String,
     pub password: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, ToSchema, Clone, Default)]
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct SalesItemsListResponse {
+    pub sales: Vec<SaleItem>,
+    pub total_sales_period_cents: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct PaginatedSalesResponse {
+    pub sales: Vec<Sale>,
+    pub total_count: i64,
+    pub total_pages: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Default, Clone, Debug)]
 pub struct SalesStats {
     pub total_sales_cents: i64,
     pub count: i64,
@@ -266,15 +266,9 @@ pub struct SalesStats {
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct DailySales {
-    pub date: String, // YYYY-MM-DD
+    pub date: String,
     pub total_sales_cents: i64,
     pub count: i64,
-}
-
-#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
-pub struct SalesItemsListResponse {
-    pub sales: Vec<SaleItem>,
-    pub total_sales_period_cents: i64,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
@@ -296,4 +290,21 @@ pub struct StaffSalesSummary {
     pub staff_name: String,
     pub total_sales_cents: i64,
     pub transaction_count: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct CurrencyResponse {
+    pub currency: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct UploadResponse {
+    pub url: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct ShopSettings {
+    pub shop_name: String,
+    pub receipt_tagline: String,
+    pub shop_logo_url: Option<String>,
 }

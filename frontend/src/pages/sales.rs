@@ -1,6 +1,6 @@
 use leptos::*;
 use leptos_router::*;
-use shared::models::{Sale, SaleInput, SaleItem, SaleItemInput, SalesChannel, Product, Customer}; 
+use shared::models::{Sale, SaleInput, SaleItem, SaleItemInput, SalesChannel, Product, Customer, PaginatedSalesResponse};
 use uuid::Uuid;
 use chrono::{Utc, NaiveDate, DateTime};
 use crate::utils::CURRENCY;
@@ -14,6 +14,8 @@ use wasm_bindgen_futures::spawn_local;
 pub fn SalesListPage() -> impl IntoView {
     #[allow(unused_variables)]
     let (sales, set_sales) = create_signal(Vec::<Sale>::new());
+    let (current_page, set_current_page) = create_signal(1i64);
+    let (total_pages, set_total_pages) = create_signal(1i64);
     let (start_date, set_start_date) = create_signal(String::new());
     let (end_date, set_end_date) = create_signal(String::new());
     let (search_query, set_search_query) = create_signal(String::new());
@@ -22,21 +24,31 @@ pub fn SalesListPage() -> impl IntoView {
     
     let fetch_sales = move || {
         let _navigate = navigate.clone();
+        // Use get_untracked() inside the closure so manual invocations (e.g. on:click)
+        // do not trigger Leptos reactivity tracking warnings.
+        let s_date = start_date.get_untracked();
+        let e_date = end_date.get_untracked();
+        let query = search_query.get_untracked();
+        let page = current_page.get_untracked();
+
         #[cfg(target_arch = "wasm32")]
         spawn_local(async move {
             let token = web_sys::window().unwrap().local_storage().unwrap().unwrap().get_item("jwt_token").unwrap().unwrap_or_default();
             
             let mut url = "/api/sales_transactions".to_string();
             let mut params = Vec::new();
-            if !start_date.get().is_empty() {
-                params.push(format!("start_date={}", start_date.get()));
+            if !s_date.is_empty() {
+                params.push(format!("start_date={}", s_date));
             }
-            if !end_date.get().is_empty() {
-                params.push(format!("end_date={}", end_date.get()));
+            if !e_date.is_empty() {
+                params.push(format!("end_date={}", e_date));
             }
-            if !search_query.get().is_empty() {
-                params.push(format!("query={}", search_query.get()));
+            if !query.is_empty() {
+                params.push(format!("query={}", query));
             }
+            params.push(format!("page={}", page));
+            params.push("limit=20".to_string());
+            
             if !params.is_empty() {
                 url.push('?');
                 url.push_str(&params.join("&"));
@@ -49,8 +61,9 @@ pub fn SalesListPage() -> impl IntoView {
                     _navigate("/", Default::default());
                     return;
                 }
-                if let Ok(data) = res.json::<Vec<Sale>>().await {
-                    set_sales.set(data);
+                if let Ok(data) = res.json::<PaginatedSalesResponse>().await {
+                    set_sales.set(data.sales);
+                    set_total_pages.set(data.total_pages);
                 }
             }
         });
@@ -59,6 +72,12 @@ pub fn SalesListPage() -> impl IntoView {
     create_effect({
         let fetch_sales = fetch_sales.clone();
         move |_| {
+            // Explicitly track dependencies here so the effect reruns when they change
+            let _ = start_date.get();
+            let _ = end_date.get();
+            let _ = search_query.get();
+            let _ = current_page.get();
+            
             fetch_sales();
         }
     });
@@ -103,7 +122,11 @@ pub fn SalesListPage() -> impl IntoView {
                         class="btn-primary"
                         on:click={
                             let fetch_sales = fetch_sales.clone();
-                            move |_| fetch_sales()
+                            let set_current_page = set_current_page.clone();
+                            move |_| {
+                                set_current_page.set(1);
+                                fetch_sales();
+                            }
                         }
                         style="padding: 0.75rem 1.5rem; background-color: var(--brand-primary); color: white; border-radius: var(--radius-md); border: none; font-weight: 600; cursor: pointer;"
                     >
@@ -141,6 +164,44 @@ pub fn SalesListPage() -> impl IntoView {
                         />
                     </tbody>
                 </table>
+            </div>
+
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1rem; padding: 1rem; background: var(--bg-surface); border-radius: var(--radius-md); border: 1px solid var(--border-subtle);">
+                <button
+                    class="btn-secondary"
+                    disabled={move || current_page.get() <= 1}
+                    on:click={
+                        let set_current_page = set_current_page.clone();
+                        let fetch_sales = fetch_sales.clone();
+                        move |_| {
+                            set_current_page.update(|p| *p -= 1);
+                            fetch_sales();
+                        }
+                    }
+                    style:opacity={move || if current_page.get() <= 1 { "0.5" } else { "1.0" }}
+                    style="padding: 0.5rem 1rem; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: var(--bg-subtle); cursor: pointer;"
+                >
+                    "Previous"
+                </button>
+                <span style="font-weight: 500;">
+                    {move || format!("Page {} of {}", current_page.get(), total_pages.get())}
+                </span>
+                <button
+                    class="btn-secondary"
+                    disabled={move || current_page.get() >= total_pages.get()}
+                    on:click={
+                        let set_current_page = set_current_page.clone();
+                        let fetch_sales = fetch_sales.clone();
+                        move |_| {
+                            set_current_page.update(|p| *p += 1);
+                            fetch_sales();
+                        }
+                    }
+                    style:opacity={move || if current_page.get() >= total_pages.get() { "0.5" } else { "1.0" }}
+                    style="padding: 0.5rem 1rem; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: var(--bg-subtle); cursor: pointer;"
+                >
+                    "Next"
+                </button>
             </div>
         </div>
     }

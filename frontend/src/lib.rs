@@ -16,6 +16,8 @@ use pages::staff::{StaffListPage, StaffEditPage};
 use pages::staff_sales::StaffSalesPage;
 use pages::profile::ProfilePage;
 use pages::reports::SalesReportsPage;
+use pages::pos::PosPage;
+use pages::settings::SettingsPage;
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -38,6 +40,7 @@ pub fn App() -> impl IntoView {
                         <Route path="/sales" view=SalesListPage/>
                         <Route path="/sales/create" view=SalesCreatePage/>
                         <Route path="/sales/:id" view=SalesDetailPage/>
+                        <Route path="/pos" view=PosPage/>
                         <Route path="/reports" view=SalesReportsPage/>
                         <Route path="/customers" view=CustomersListPage/>
                         <Route path="/customers/create" view=CustomerEditPage/>
@@ -46,6 +49,7 @@ pub fn App() -> impl IntoView {
                         <Route path="/staff/create" view=StaffEditPage/>
                         <Route path="/staff/:id" view=StaffEditPage/>
                         <Route path="/staff/:id/sales" view=StaffSalesPage/>
+                        <Route path="/settings" view=SettingsPage/>
                     </Route>
                 </Routes>
             </main>

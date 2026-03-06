@@ -24,7 +24,7 @@ use handlers::{
     list_products, list_sales, list_staff, update_customer, update_product, update_sale,
     update_staff, login, upload_file, get_profile, get_today_sales, get_weekly_sales_stats,
     get_top_products, create_sales_transaction, list_sales_transactions, get_sales_transaction,
-    get_sales_by_product, get_staff_transactions, get_sales_summary_by_staff,
+    get_sales_by_product, get_staff_transactions, get_sales_summary_by_staff, get_shop_settings, update_shop_settings,
 };
 use auth::auth_middleware;
 use sqlx::SqlitePool;
@@ -61,7 +61,10 @@ use sqlx::SqlitePool;
         handlers::get_top_products,
         handlers::get_sales_by_product,
         handlers::get_sales_summary_by_staff,
-        handlers::get_staff_transactions
+        handlers::get_staff_transactions,
+        handlers::get_currency,
+        handlers::get_shop_settings,
+        handlers::update_shop_settings
     ),
     components(schemas(
         shared::models::Product,
@@ -84,7 +87,9 @@ use sqlx::SqlitePool;
         shared::models::ProductSalesSummary,
         shared::models::StaffSalesSummary,
         handlers::AuthRequest,
-        handlers::AuthResponse
+        handlers::AuthResponse,
+        shared::models::CurrencyResponse,
+        shared::models::ShopSettings
     )),
     tags(
         (name = "Products", description = "Product CRUD"),
@@ -93,7 +98,9 @@ use sqlx::SqlitePool;
         (name = "Reports", description = "Sales Reports & Statistics"),
         (name = "Staff Transactions", description = "Transactions by Staff"),
         (name = "Staff", description = "Staff CRUD"),
-        (name = "Auth", description = "Authentication")
+        (name = "Auth", description = "Authentication"),
+        (name = "Settings", description = "Shop Settings and Configuration"),
+        (name = "Utility", description = "Utility endpoints")
     ),
     modifiers(&SecurityAddon)
 )]
@@ -116,6 +123,7 @@ pub struct AppState {
     pub db: SqlitePool,
     pub jwt_secret: String,
     pub password_pepper: String,
+    pub currency: String,
     pub leptos_options: LeptosOptions,
 }
 
@@ -169,24 +177,27 @@ async fn main() {
             .expect("current dir unavailable")
             .join("fastsales.db");
         println!("Using local sqlite db at {}", db_path.display());
-        let options = SqliteConnectOptions::new()
-            .filename(db_path)
-            .create_if_missing(true);
+        let db_url = env::var("DATABASE_URL").unwrap_or_else(|_| format!("sqlite://{}", db_path.display()));
         SqlitePoolOptions::new()
             .max_connections(5)
-            .connect_with(options)
+            .connect(&db_url)
             .await
             .expect("database connection failed")
     };
-    sqlx::migrate!()
+    sqlx::migrate!("./migrations")
         .run(&pool)
         .await
         .expect("database migrations failed");
 
+    let jwt_secret = env::var("JWT_SECRET").unwrap_or_else(|_| "dev-secret".to_string());
+    let password_pepper = env::var("PASSWORD_PEPPER").unwrap_or_default();
+    let currency = env::var("CURRENCY").unwrap_or_else(|_| "GHS".to_string());
+
     let state = AppState {
         db: pool,
-        jwt_secret: env::var("JWT_SECRET").unwrap_or_else(|_| "dev-secret".to_string()),
-        password_pepper: env::var("PASSWORD_PEPPER").unwrap_or_default(),
+        jwt_secret,
+        password_pepper,
+        currency,
         leptos_options: leptos_options.clone(),
     };
 
@@ -220,11 +231,13 @@ async fn main() {
         )
         .route("/staff/:id/transactions", get(get_staff_transactions))
         .route("/auth/profile", get(get_profile))
+        .route("/settings", get(get_shop_settings).put(update_shop_settings))
         .route_layer(from_fn_with_state(state.clone(), auth_middleware));
 
     let api = Router::new()
         .route("/auth/login", post(login))
         .route("/upload", post(upload_file))
+        .route("/currency", get(handlers::get_currency))
         .merge(protected);
 
     let app = Router::new()

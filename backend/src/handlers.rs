@@ -25,7 +25,7 @@ use crate::AppState;
 use crate::auth::Claims;
 use shared::models::{
     Customer, CustomerInput, CustomerDetails, Product, ProductDetails, ProductInput, ProductType,
-    SaleItem, SaleItemInput, Staff, StaffInput, UploadResponse, SalesStats, DailySales, SalesItemsListResponse,
+    SaleItem, SaleItemInput, Staff, StaffInput, UploadResponse, SalesStats, DailySales, SalesItemsListResponse, PaginatedSalesResponse, CurrencyResponse, ShopSettings,
     TopProduct, Sale, SaleInput, ProductSalesSummary, StaffSalesSummary,
 };
 
@@ -731,8 +731,10 @@ pub async fn create_sale(
 )]
 pub async fn create_sales_transaction(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Json(input): Json<shared::models::SaleInput>,
 ) -> Result<(StatusCode, Json<shared::models::Sale>), StatusCode> {
+    let staff_id = Uuid::parse_str(&claims.sub).map_err(|_| StatusCode::UNAUTHORIZED)?;
     let sale_id = Uuid::new_v4();
     let mut sale = shared::models::Sale {
         id: sale_id,
@@ -756,9 +758,9 @@ pub async fn create_sales_transaction(
         discount: input.discount,
         total_resolved: input.total_resolved,
         sales_channel: input.sales_channel,
-        staff_responsible: input.staff_responsible,
+        staff_responsible: staff_id,
         company_branch: input.company_branch,
-        car_number: input.car_number,
+        car_number: if input.car_number.is_empty() { None } else { Some(input.car_number) },
         receipt_number: input.receipt_number,
     };
 
@@ -846,12 +848,12 @@ pub async fn create_sales_transaction(
     path = "/api/sales_transactions",
     tag = "Sales",
     security(("bearer_auth" = [])),
-    responses((status = 200, description = "List sales transactions with filtering", body = [Sale]))
+    responses((status = 200, description = "List sales transactions with filtering and pagination", body = PaginatedSalesResponse))
 )]
 pub async fn list_sales_transactions(
     State(state): State<AppState>,
     Query(params): Query<SalesSearchParams>,
-) -> Result<Json<Vec<Sale>>, StatusCode> {
+) -> Result<Json<shared::models::PaginatedSalesResponse>, StatusCode> {
     let mut query = "SELECT sales.* FROM sales LEFT JOIN customers ON sales.customer_id = customers.id".to_string();
     let mut conditions = Vec::new();
     let mut args = Vec::new();
@@ -892,6 +894,16 @@ pub async fn list_sales_transactions(
     let page = params.page.unwrap_or(1);
     let offset = (page - 1) * limit;
 
+    // Count query
+    let count_query = query.replace("sales.*", "COUNT(*)");
+    let mut sql_count = sqlx::query_scalar::<_, i64>(&count_query);
+    for arg in &args {
+        sql_count = sql_count.bind(arg);
+    }
+    let total_count = sql_count.fetch_one(&state.db).await.map_err(map_db_err)?;
+    let total_pages = (total_count as f64 / limit as f64).ceil() as i64;
+    let total_pages = if total_pages < 1 { 1 } else { total_pages };
+
     query.push_str(" LIMIT ? OFFSET ?");
     
     let mut sql_query = sqlx::query(&query);
@@ -910,7 +922,11 @@ pub async fn list_sales_transactions(
         sales.push(sale_from_row(&row)?);
     }
 
-    Ok(Json(sales))
+    Ok(Json(shared::models::PaginatedSalesResponse {
+        sales,
+        total_count,
+        total_pages,
+    }))
 }
 
 #[utoipa::path(
@@ -1829,4 +1845,71 @@ pub async fn get_sales_summary_by_staff(
     }).collect();
 
     Ok(Json(summary))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/currency",
+    tag = "Utility",
+    responses((status = 200, description = "Get the configured currency", body = CurrencyResponse))
+)]
+pub async fn get_currency(
+    State(state): State<AppState>,
+) -> Json<shared::models::CurrencyResponse> {
+    Json(shared::models::CurrencyResponse {
+        currency: state.currency.clone(),
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/settings",
+    tag = "Settings",
+    security(("bearer_auth" = [])),
+    responses((status = 200, description = "Get shop settings", body = ShopSettings))
+)]
+pub async fn get_shop_settings(
+    State(state): State<AppState>,
+) -> Result<Json<shared::models::ShopSettings>, StatusCode> {
+    let row = sqlx::query("SELECT shop_name, receipt_tagline, shop_logo_url FROM shop_settings WHERE id = 1")
+        .fetch_optional(&state.db)
+        .await
+        .map_err(map_db_err)?;
+
+    if let Some(row) = row {
+        Ok(Json(shared::models::ShopSettings {
+            shop_name: row.try_get("shop_name").unwrap_or_else(|_| "My Shop".to_string()),
+            receipt_tagline: row.try_get("receipt_tagline").unwrap_or_else(|_| "Thank you for your business!".to_string()),
+            shop_logo_url: row.try_get("shop_logo_url").ok(),
+        }))
+    } else {
+        Ok(Json(shared::models::ShopSettings {
+            shop_name: "My Shop".to_string(),
+            receipt_tagline: "Thank you for your business!".to_string(),
+            shop_logo_url: None,
+        }))
+    }
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/settings",
+    tag = "Settings",
+    request_body = ShopSettings,
+    security(("bearer_auth" = [])),
+    responses((status = 200, description = "Update shop settings", body = ShopSettings))
+)]
+pub async fn update_shop_settings(
+    State(state): State<AppState>,
+    Json(input): Json<shared::models::ShopSettings>,
+) -> Result<Json<shared::models::ShopSettings>, StatusCode> {
+    sqlx::query("UPDATE shop_settings SET shop_name = ?, receipt_tagline = ?, shop_logo_url = ? WHERE id = 1")
+        .bind(&input.shop_name)
+        .bind(&input.receipt_tagline)
+        .bind(&input.shop_logo_url)
+        .execute(&state.db)
+        .await
+        .map_err(map_db_err)?;
+
+    Ok(Json(input))
 }

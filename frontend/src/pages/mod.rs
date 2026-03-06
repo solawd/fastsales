@@ -7,3 +7,5 @@ pub mod staff;
 pub mod profile;
 pub mod reports;
 pub mod staff_sales;
+pub mod pos;
+pub mod settings;
