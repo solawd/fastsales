@@ -333,7 +333,7 @@ GitHub Actions deploys the backend, web UI, PostgreSQL, and supporting Azure res
 1. Signs in to Azure using GitHub OIDC.
 2. Deploys [infra/main.bicep](infra/main.bicep).
 3. Builds and pushes the Docker image to Azure Container Registry.
-4. Updates the Azure App Service and waits for the backend health endpoint.
+4. Updates the Azure Container App and waits for the backend health endpoint.
 5. Builds the Android APK with `API_BASE_URL` set to the deployed Azure backend URL.
 6. Uploads the APK as the `fastsales-android-apk` workflow artifact.
 

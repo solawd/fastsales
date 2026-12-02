@@ -3,13 +3,14 @@
 `main.bicep` provisions:
 
 - Azure Container Registry (Basic)
-- Azure Database for PostgreSQL Flexible Server (Burstable B1ms, 32 GB)
-- Azure App Service plan (Linux B1) and container web app
-- App Service persistent storage mounted at `/home/uploads`
+- Azure Database for PostgreSQL Flexible Server (Burstable B2s, 32 GB)
+- Azure Container Apps environment and container app
+- Log Analytics workspace
+- Azure Files share mounted at `/app/uploads`
 
 The GitHub Actions workflow `.github/workflows/deploy-azure.yml` deploys this template with the
 placeholder image, builds and pushes the FastSales image to ACR, updates the web app, then
-builds the Android APK with `API_BASE_URL` set to the deployed App Service URL.
+builds the Android APK with `API_BASE_URL` set to the deployed Container App URL.
 
 ## Required GitHub configuration
 
@@ -30,8 +31,8 @@ The workflow uses the `production` GitHub environment and OIDC federation for th
 - Resource group: `fastsales-prod-rg`
 - Region: `eastus2`
 - Demo seed data enabled
-- App Service uses a single B1 instance
-- HTTPS-only ingress on port 3000
+- Container App scales from 0 to 2 replicas
+- HTTPS-only external ingress on port 3000
 - PostgreSQL access limited to Azure services (plus the deployment operator)
 
 The seeded `admin` / `password123` and `pos` / `pos12345` accounts are intended for initial access
