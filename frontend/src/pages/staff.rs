@@ -1,6 +1,7 @@
 use leptos::*;
 use leptos_router::*;
-use shared::models::{Staff, StaffInput};
+use shared::models::{Location, Staff, StaffInput, StaffRole};
+use std::str::FromStr;
 #[cfg(target_arch = "wasm32")]
 use shared::models::UploadResponse;
 use uuid::Uuid;
@@ -19,6 +20,7 @@ use web_sys::Event;
 pub fn StaffListPage() -> impl IntoView {
     #[allow(unused_variables)]
     let (staff_list, set_staff_list) = create_signal(Vec::<Staff>::new());
+    let (locations, set_locations) = create_signal(Vec::<Location>::new());
 
     let navigate = use_navigate();
 
@@ -40,6 +42,11 @@ pub fn StaffListPage() -> impl IntoView {
                  if let Ok(list) = res.json::<Vec<Staff>>().await {
                      set_staff_list.set(list);
                  }
+            }
+            if let Ok(res) = Request::get("/api/locations").header("Authorization", &format!("Bearer {}", token)).send().await {
+                if let Ok(list) = res.json::<Vec<Location>>().await {
+                    set_locations.set(list);
+                }
             }
         });
     });
@@ -73,6 +80,7 @@ pub fn StaffListPage() -> impl IntoView {
                             <th style="padding: 1rem; border-bottom: 1px solid var(--border-subtle);">"Staff ID"</th>
                             <th style="padding: 1rem; border-bottom: 1px solid var(--border-subtle);">"Username"</th>
                             <th style="padding: 1rem; border-bottom: 1px solid var(--border-subtle);">"Role"</th>
+                            <th style="padding: 1rem; border-bottom: 1px solid var(--border-subtle);">"Location"</th>
                             <th style="padding: 1rem; border-bottom: 1px solid var(--border-subtle);">"Actions"</th>
                         </tr>
                     </thead>
@@ -96,7 +104,8 @@ pub fn StaffListPage() -> impl IntoView {
                                         </td>
                                         <td style="padding: 1rem;">{staff.staff_id}</td>
                                         <td style="padding: 1rem;">{staff.username}</td>
-                                        <td style="padding: 1rem;">"Staff"</td>
+                                        <td style="padding: 1rem;">{staff.role.to_string()}</td>
+                                        <td style="padding: 1rem;">{staff.location_name.clone().unwrap_or_else(|| "—".to_string())}</td>
                                         <td style="padding: 1rem; display: flex; gap: 0.5rem;">
                                             <A href=format!("/staff/{}", staff.id) attr:style="text-decoration: none; color: var(--brand-primary); font-weight: 600;">"Edit"</A>
                                             <button 
@@ -130,6 +139,17 @@ pub fn StaffEditPage() -> impl IntoView {
     let (photo_link, _set_photo_link) = create_signal(String::new());
     let (username, set_username) = create_signal(String::new());
     let (password, set_password) = create_signal(String::new());
+    let (role, set_role) = create_signal(StaffRole::Pos.as_str().to_string());
+    let (locations, set_locations) = create_signal(Vec::<Location>::new());
+    let active_locations = move || {
+        locations
+            .get()
+            .into_iter()
+            .filter(|location| location.is_active)
+            .collect::<Vec<_>>()
+    };
+    let (location_id, set_location_id) = create_signal(String::new());
+    let (save_error, set_save_error) = create_signal(Option::<String>::None);
     let navigate = use_navigate();
     
     let navigate_effect = navigate.clone();
@@ -158,7 +178,14 @@ pub fn StaffEditPage() -> impl IntoView {
                         set_mobile_number.set(staff.mobile_number);
                         _set_photo_link.set(staff.photo_link);
                         set_username.set(staff.username);
+                        set_role.set(staff.role.as_str().to_string());
+                        set_location_id.set(staff.location_id.map(|id| id.to_string()).unwrap_or_default());
                     }
+                }
+            }
+            if let Ok(res) = Request::get("/api/locations").header("Authorization", &format!("Bearer {}", token)).send().await {
+                if let Ok(list) = res.json::<Vec<Location>>().await {
+                    set_locations.set(list);
                 }
             }
         });
@@ -179,6 +206,8 @@ pub fn StaffEditPage() -> impl IntoView {
             photo_link: photo_link.get(),
             username: username.get(),
             password: if password.get().is_empty() { None } else { Some(password.get()) },
+            role: StaffRole::from_str(&role.get()).ok(),
+            location_id: Uuid::parse_str(&location_id.get()).ok(),
         };
 
         #[cfg(target_arch = "wasm32")]
@@ -209,6 +238,21 @@ pub fn StaffEditPage() -> impl IntoView {
                 }
                 if res.ok() {
                     navigate("/staff", Default::default());
+                } else if res.status() == 400 {
+                    set_save_error.set(Some(
+                        "Could not save staff. POS staff need a valid active location and all required fields must be filled."
+                            .to_string(),
+                    ));
+                } else if res.status() == 409 {
+                    set_save_error.set(Some(
+                        "Could not save staff because the username or staff ID is already in use."
+                            .to_string(),
+                    ));
+                } else {
+                    set_save_error.set(Some(format!(
+                        "Could not save staff (HTTP {}).",
+                        res.status()
+                    )));
                 }
             }
         });
@@ -264,6 +308,11 @@ pub fn StaffEditPage() -> impl IntoView {
                 </h1>
             </div>
 
+            <Show when=move || save_error.get().is_some()>
+                <div style="padding: 0.875rem 1rem; margin-bottom: 1rem; background: #fef2f2; border: 1px solid #ef4444; color: #991b1b; border-radius: var(--radius-md);">
+                    {move || save_error.get().unwrap_or_default()}
+                </div>
+            </Show>
             <div style="background: var(--bg-surface); padding: 2rem; border-radius: var(--radius-lg); border: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 1.5rem;">
                 <div style="display: flex; gap: 1rem;">
                     <div style="display: flex; flex-direction: column; gap: 0.5rem; flex: 1;">
@@ -322,6 +371,20 @@ pub fn StaffEditPage() -> impl IntoView {
                         />
                     </div>
                 </div>
+
+                <div style="display: flex; flex-direction: column; gap: 0.5rem;">
+                    <label style="font-weight: 500;">"Role"</label>
+                    <select
+                        prop:value=role
+                        on:change=move |ev| set_role.set(event_target_value(&ev))
+                    >
+                        <option value="pos">"POS"</option>
+                        <option value="admin">"Admin"</option>
+                    </select>
+                    <span style="font-size: 0.85rem; color: var(--text-muted);">
+                        "Admins manage the whole system. POS staff can register sales in the POS portal."
+                    </span>
+                </div>
                 
                 <div style="display: flex; flex-direction: column; gap: 0.5rem;">
                     <label style="font-weight: 500;">"Photo"</label>
@@ -339,7 +402,28 @@ pub fn StaffEditPage() -> impl IntoView {
                     </div>
                 </div>
 
-                <div style="display: flex; justify-content: flex-end; gap: 1rem; margin-top: 1rem;">
+                                <div style="display: flex; flex-direction: column; gap: 0.5rem;">
+                    <label style="font-weight: 500;">"Assigned Location"</label>
+                    <select
+                        on:change=move |ev| set_location_id.set(event_target_value(&ev))
+                    >
+                        <option value="" prop:selected=move || location_id.get().is_empty()>"No location (admins only)"</option>
+                        <For each=active_locations key=|location| (location.id, location.name.clone(), location.is_active) children=move |location| {
+                            let id = location.id.to_string();
+                            let selected_id = id.clone();
+                            view! {
+                                <option value=id prop:selected=move || location_id.get() == selected_id>
+                                    {location.name.clone()}
+                                </option>
+                            }
+                        }/>
+                    </select>
+                    <span style="font-size: 0.85rem; color: var(--text-muted);">
+                        "POS staff must be assigned to a location. Sales reduce that location's stock."
+                    </span>
+                </div>
+
+<div style="display: flex; justify-content: flex-end; gap: 1rem; margin-top: 1rem;">
                     <A href="/staff" class="btn-secondary" attr:style="text-decoration: none; display: inline-block; padding: 0.75rem 1.5rem; background-color: var(--bg-subtle); color: var(--text-body); border-radius: var(--radius-md); font-weight: 600;">
                         "Cancel"
                     </A>

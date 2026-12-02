@@ -1,15 +1,14 @@
 use axum::{
     Router,
     middleware::from_fn_with_state,
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use axum::extract::FromRef;
 use leptos_config::{get_configuration, LeptosOptions};
 use leptos_axum::{generate_route_list, LeptosRoutes};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::postgres::PgPoolOptions;
 use std::env;
-use std::path::Path;
-use std::str::FromStr;
+use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 use utoipa::{Modify, OpenApi};
 use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
@@ -17,6 +16,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 mod handlers;
 mod auth;
+mod stock;
 
 use handlers::{
     create_customer, create_product, create_sale, create_staff, delete_customer, delete_product,
@@ -24,10 +24,15 @@ use handlers::{
     list_products, list_sales, list_staff, update_customer, update_product, update_sale,
     update_staff, login, upload_file, get_profile, get_today_sales, get_weekly_sales_stats,
     get_top_products, create_sales_transaction, list_sales_transactions, get_sales_transaction,
-    get_sales_by_product, get_staff_transactions,
+    get_sales_by_product, get_staff_transactions, get_sales_by_staff, get_currency,
+    void_sales_transaction, get_business_settings, update_business_settings,
 };
-use auth::auth_middleware;
-use sqlx::SqlitePool;
+use auth::{admin_middleware, auth_middleware};
+use stock::{
+    create_adjustment, create_location, create_transfer, deactivate_location, list_locations,
+    list_movements, list_stock, my_stock, update_location,
+};
+use sqlx::PgPool;
 
 #[derive(OpenApi)]
 #[openapi(
@@ -37,6 +42,15 @@ use sqlx::SqlitePool;
         handlers::get_product,
         handlers::update_product,
         handlers::delete_product,
+        stock::list_locations,
+        stock::create_location,
+        stock::update_location,
+        stock::deactivate_location,
+        stock::list_stock,
+        stock::my_stock,
+        stock::create_adjustment,
+        stock::create_transfer,
+        stock::list_movements,
         handlers::list_customers,
         handlers::create_customer,
         handlers::get_customer,
@@ -47,6 +61,7 @@ use sqlx::SqlitePool;
         handlers::create_sales_transaction,
         handlers::list_sales_transactions,
         handlers::get_sales_transaction,
+        handlers::void_sales_transaction,
         handlers::get_sale,
         handlers::update_sale,
         handlers::delete_sale,
@@ -60,7 +75,11 @@ use sqlx::SqlitePool;
         handlers::get_weekly_sales_stats,
         handlers::get_top_products,
         handlers::get_sales_by_product,
-        handlers::get_staff_transactions
+        handlers::get_staff_transactions,
+        handlers::get_sales_by_staff,
+        handlers::get_currency,
+        handlers::get_business_settings,
+        handlers::update_business_settings
     ),
     components(schemas(
         shared::models::Product,
@@ -81,6 +100,17 @@ use sqlx::SqlitePool;
         shared::models::DailySales,
         shared::models::TopProduct,
         shared::models::ProductSalesSummary,
+        shared::models::StaffSalesSummary,
+        shared::models::Location,
+        shared::models::LocationInput,
+        shared::models::StockLevel,
+        shared::models::StockMovement,
+        shared::models::StockMovementItem,
+        shared::models::StockAdjustmentInput,
+        shared::models::StockTransferInput,
+        shared::models::StockItemInput,
+        shared::models::VoidTransactionInput,
+        shared::models::BusinessSettings,
         handlers::AuthRequest,
         handlers::AuthResponse
     )),
@@ -111,7 +141,7 @@ impl Modify for SecurityAddon {
 
 #[derive(Clone)]
 pub struct AppState {
-    pub db: SqlitePool,
+    pub db: PgPool,
     pub jwt_secret: String,
     pub password_pepper: String,
     pub leptos_options: LeptosOptions,
@@ -143,39 +173,28 @@ async fn main() {
         println!("OpenAPI JSON written to {:?}", path.canonicalize().unwrap_or(path.to_path_buf()));
     }
 
-    let pool = if let Ok(database_url) = env::var("DATABASE_URL") {
-        let mut options = SqliteConnectOptions::from_str(&database_url)
-            .expect("invalid database url")
-            .create_if_missing(true);
-        let filename = options.get_filename();
-        if filename != Path::new(":memory:") && filename.extension().is_none() {
-            let mut with_ext = filename.to_path_buf();
-            with_ext.set_extension("db");
-            options = options.filename(with_ext);
-        }
-        println!(
-            "Using sqlite db at {} (from DATABASE_URL)",
-            options.get_filename().display()
-        );
-        SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect_with(options)
-            .await
-            .expect("database connection failed")
-    } else {
-        let db_path = env::current_dir()
-            .expect("current dir unavailable")
-            .join("fastsales.db");
-        println!("Using local sqlite db at {}", db_path.display());
-        let options = SqliteConnectOptions::new()
-            .filename(db_path)
-            .create_if_missing(true);
-        SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect_with(options)
-            .await
-            .expect("database connection failed")
-    };
+    let database_url = env::var("DATABASE_URL").unwrap_or_else(|_| {
+        "postgres://fastsales:fastsales@localhost:5432/fastsales".to_string()
+    });
+    println!("Using postgres db from DATABASE_URL");
+    let seed_data = env::var("SEED_DATA")
+        .map(|value| !matches!(value.to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off"))
+        .unwrap_or(true);
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .after_connect(move |connection, _metadata| {
+            Box::pin(async move {
+                let value = if seed_data { "true" } else { "false" };
+                sqlx::query("SELECT set_config('fastsales.seed_data', $1, false)")
+                    .bind(value)
+                    .execute(&mut *connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&database_url)
+        .await
+        .expect("database connection failed");
     sqlx::migrate!()
         .run(&pool)
         .await
@@ -188,41 +207,76 @@ async fn main() {
         leptos_options: leptos_options.clone(),
     };
 
-    let protected = Router::new()
-        .route("/products", get(list_products).post(create_product))
+    // Routes available to every authenticated staff member. The POS portal
+    // needs to read products/customers and register sales.
+    let authenticated = Router::new()
+        .route("/auth/profile", get(get_profile))
+        .route("/currency", get(get_currency))
+        .route("/products", get(list_products))
+        .route("/products/:id", get(get_product))
+        .route("/customers", get(list_customers))
+        .route("/customers/:id", get(get_customer))
+        .route("/sales", post(create_sale))
+        .route(
+            "/sales_transactions",
+            post(create_sales_transaction).get(list_sales_transactions),
+        )
+        .route(
+            "/sales_transactions/:id",
+            get(get_sales_transaction).delete(void_sales_transaction),
+        )
+        .route("/sales/stats/by_staff", get(get_sales_by_staff))
+        .route("/staff/:id/transactions", get(get_staff_transactions))
+        .route("/staff/:id", put(update_staff))
+        .route("/stock/me", get(my_stock))
+        .route("/settings", get(get_business_settings))
+        .route_layer(from_fn_with_state(state.clone(), auth_middleware));
+
+    // Everything else is restricted to the admin role.
+    let admin = Router::new()
+        .route("/products", post(create_product))
         .route(
             "/products/:id",
-            get(get_product).put(update_product).delete(delete_product),
+            put(update_product).delete(delete_product),
         )
-        .route("/customers", get(list_customers).post(create_customer))
+        .route("/customers", post(create_customer))
         .route(
             "/customers/:id",
-            get(get_customer).put(update_customer).delete(delete_customer),
+            put(update_customer).delete(delete_customer),
         )
-        .route("/sales", get(list_sales).post(create_sale))
-        .route("/sales_transactions", get(list_sales_transactions).post(create_sales_transaction))
-        .route("/sales_transactions/:id", get(get_sales_transaction))
-        .route("/sales/stats/today", get(get_today_sales))
-        .route("/sales/stats/week", get(get_weekly_sales_stats))
-        .route("/sales_stats/top_products", get(get_top_products))
-        .route("/sales/stats/by_product", get(get_sales_by_product))
+        .route("/sales", get(list_sales))
         .route(
             "/sales/:id",
             get(get_sale).put(update_sale).delete(delete_sale),
         )
+        .route("/sales/stats/today", get(get_today_sales))
+        .route("/sales/stats/week", get(get_weekly_sales_stats))
+        .route("/sales_stats/top_products", get(get_top_products))
+        .route("/sales/stats/top_products", get(get_top_products))
+        .route("/sales/stats/by_product", get(get_sales_by_product))
         .route("/staff", get(list_staff).post(create_staff))
         .route(
             "/staff/:id",
-            get(get_staff).put(update_staff).delete(delete_staff),
+            get(get_staff).delete(delete_staff),
         )
-        .route("/staff/:id/transactions", get(get_staff_transactions))
-        .route("/auth/profile", get(get_profile))
+        .route("/upload", post(upload_file))
+        .route("/locations", get(list_locations).post(create_location))
+        .route(
+            "/locations/:id",
+            put(update_location).delete(deactivate_location),
+        )
+        .route("/stock", get(list_stock))
+        .route("/stock/adjustments", post(create_adjustment))
+        .route("/stock/transfers", post(create_transfer))
+        .route("/stock/movements", get(list_movements))
+        .route("/settings", put(update_business_settings))
+        .route_layer(from_fn_with_state(state.clone(), admin_middleware))
         .route_layer(from_fn_with_state(state.clone(), auth_middleware));
 
     let api = Router::new()
         .route("/auth/login", post(login))
-        .route("/upload", post(upload_file))
-        .merge(protected);
+        .merge(authenticated)
+        .merge(admin);
 
     let app = Router::new()
         .merge(
@@ -232,11 +286,17 @@ async fn main() {
         .nest("/api", api)
         .nest_service("/uploads", ServeDir::new("uploads"))
         .leptos_routes(&state, leptos_routes, frontend::App)
-        .fallback_service(ServeDir::new(leptos_options.site_root.clone()));
+        .fallback_service(ServeDir::new(leptos_options.site_root.clone()))
+        // Allows the Flutter web build to call the API from its dev-server origin.
+        .layer(CorsLayer::permissive());
 
     let app = app.with_state(state);
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000")
+    let host = env::var("FASTSALES_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let port = env::var("FASTSALES_PORT").unwrap_or_else(|_| "3000".to_string());
+    let listen_address = format!("{host}:{port}");
+    println!("Listening on http://{listen_address}");
+    let listener = tokio::net::TcpListener::bind(&listen_address)
         .await
         .expect("listener bind failed");
     axum::serve(listener, app)
@@ -264,4 +324,3 @@ mod tests {
         println!("OpenAPI JSON written to {:?}", path);
     }
 }
-

@@ -13,9 +13,10 @@ use serde::Deserialize;
 use utoipa::IntoParams;
 
 use jsonwebtoken::{EncodingKey, Header};
-use sqlx::sqlite::SqliteRow;
-use sqlx::Row;
+use sqlx::postgres::PgRow;
+use sqlx::{Postgres, Row, Transaction};
 use rand_core::OsRng;
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -23,10 +24,12 @@ use chrono::{Utc, Datelike};
 
 use crate::AppState;
 use crate::auth::Claims;
+use crate::stock;
 use shared::models::{
     Customer, CustomerInput, CustomerDetails, Product, ProductDetails, ProductInput, ProductType,
-    SaleItem, SaleItemInput, Staff, StaffInput, UploadResponse, SalesStats, DailySales, SalesItemsListResponse,
-    TopProduct, Sale, SaleInput, ProductSalesSummary,
+    SaleItem, SaleItemInput, Staff, StaffInput, StaffRole, UploadResponse, SalesStats, DailySales,
+    SalesItemsListResponse, TopProduct, Sale, SaleInput, ProductSalesSummary, StaffSalesSummary,
+    BusinessSettings,
 };
 
 #[derive(Deserialize)]
@@ -61,12 +64,12 @@ pub async fn list_products(
         sqlx::query(
             "SELECT id, name, description, price_cents, stock, product_type 
              FROM products 
-             WHERE name LIKE ? 
-                OR description LIKE ? 
+             WHERE name LIKE $1 
+                OR description LIKE $2 
                 OR EXISTS (
                     SELECT 1 FROM product_details 
                     WHERE product_details.product_id = products.id 
-                    AND (detail_name LIKE ? OR detail_value LIKE ?)
+                    AND (detail_name LIKE $3 OR detail_value LIKE $4)
                 )"
         )
         .bind(&pattern)
@@ -87,9 +90,9 @@ pub async fn list_products(
     for row in rows {
         let mut product = product_from_row(&row)?;
         let details_rows = sqlx::query(
-            "SELECT product_id, detail_name, detail_value FROM product_details WHERE product_id = ?",
+            "SELECT product_id, detail_name, detail_value FROM product_details WHERE product_id = $1",
         )
-        .bind(product.id.to_string())
+        .bind(product.id)
         .fetch_all(&state.db)
         .await
         .map_err(map_db_err)?;
@@ -97,7 +100,7 @@ pub async fn list_products(
         let details: Vec<ProductDetails> = details_rows
             .into_iter()
             .map(|row| ProductDetails {
-                product_id: parse_uuid(row.get("product_id")).unwrap_or_default(),
+                product_id: row.get("product_id"),
                 detail_name: row.get("detail_name"),
                 detail_value: row.get("detail_value"),
             })
@@ -119,15 +122,19 @@ pub async fn list_products(
 )]
 pub async fn create_product(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Json(input): Json<ProductInput>,
 ) -> Result<(StatusCode, Json<Product>), StatusCode> {
+    let actor = stock::resolve_actor(&state.db, &claims).await?;
     let product_id = Uuid::new_v4();
+    let is_physical = input.product_type == ProductType::PhysicalGood;
+    let initial_stock = if is_physical { input.stock.max(0) } else { 0 };
     let product = Product {
         id: product_id,
-        name: input.name,
+        name: input.name.clone(),
         description: input.description,
         price_cents: input.price_cents,
-        stock: input.stock,
+        stock: initial_stock,
         product_type: input.product_type,
 
         details: input.details.iter().map(|d| ProductDetails {
@@ -140,24 +147,38 @@ pub async fn create_product(
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
 
     sqlx::query(
-        "INSERT INTO products (id, name, description, price_cents, stock, product_type) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO products (id, name, description, price_cents, stock, product_type) VALUES ($1, $2, $3, $4, 0, $5)",
     )
-    .bind(product.id.to_string())
+    .bind(product.id)
     .bind(&product.name)
     .bind(&product.description)
     .bind(product.price_cents)
-    .bind(product.stock)
     .bind(product.product_type.as_str())
     .execute(&mut *tx)
     .await
     .map_err(map_db_err)?;
 
+    if initial_stock > 0 {
+        stock::add_stock(&mut tx, actor.location_id, product.id, initial_stock).await?;
+        stock::record_movement(
+            &mut tx,
+            "initial",
+            "Initial stock",
+            &actor,
+            None,
+            Some(actor.location_id),
+            None,
+            &[(product.id, product.name.clone(), initial_stock)],
+        )
+        .await?;
+    }
+
     for detail in input.details {
         sqlx::query(
-            "INSERT INTO product_details (id, product_id, detail_name, detail_value) VALUES (?, ?, ?, ?)",
+            "INSERT INTO product_details (id, product_id, detail_name, detail_value) VALUES ($1, $2, $3, $4)",
         )
-        .bind(Uuid::new_v4().to_string())
-        .bind(product_id.to_string())
+        .bind(Uuid::new_v4())
+        .bind(product_id)
         .bind(&detail.detail_name)
         .bind(&detail.detail_value)
         .execute(&mut *tx)
@@ -183,9 +204,9 @@ pub async fn get_product(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Product>, StatusCode> {
     let row = sqlx::query(
-        "SELECT id, name, description, price_cents, stock, product_type FROM products WHERE id = ?",
+        "SELECT id, name, description, price_cents, stock, product_type FROM products WHERE id = $1",
     )
-    .bind(id.to_string())
+    .bind(id)
     .fetch_optional(&state.db)
     .await
     .map_err(map_db_err)?
@@ -193,9 +214,9 @@ pub async fn get_product(
 
     let mut product = product_from_row(&row)?;
     let details_rows = sqlx::query(
-        "SELECT product_id, detail_name, detail_value FROM product_details WHERE product_id = ?",
+        "SELECT product_id, detail_name, detail_value FROM product_details WHERE product_id = $1",
     )
-    .bind(product.id.to_string())
+    .bind(product.id)
     .fetch_all(&state.db)
     .await
     .map_err(map_db_err)?;
@@ -203,7 +224,7 @@ pub async fn get_product(
     product.details = details_rows
         .into_iter()
         .map(|row| ProductDetails {
-            product_id: parse_uuid(row.get("product_id")).unwrap_or_default(),
+            product_id: row.get("product_id"),
             detail_name: row.get("detail_name"),
             detail_value: row.get("detail_value"),
         })
@@ -226,12 +247,26 @@ pub async fn update_product(
     Path(id): Path<Uuid>,
     Json(input): Json<ProductInput>,
 ) -> Result<Json<Product>, StatusCode> {
+    let existing = sqlx::query("SELECT stock, product_type FROM products WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(map_db_err)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let existing_stock: i64 = existing.get("stock");
+    let existing_type: String = existing.get("product_type");
+    if existing_type == "physical_good"
+        && input.product_type == ProductType::Service
+        && existing_stock > 0
+    {
+        return Err(StatusCode::CONFLICT);
+    }
     let product = Product {
         id,
         name: input.name,
         description: input.description,
         price_cents: input.price_cents,
-        stock: input.stock,
+        stock: if input.product_type == ProductType::Service { 0 } else { existing_stock },
         product_type: input.product_type,
         details: input.details.iter().map(|d| ProductDetails {
             product_id: id,
@@ -243,14 +278,14 @@ pub async fn update_product(
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
 
     let result = sqlx::query(
-        "UPDATE products SET name = ?, description = ?, price_cents = ?, stock = ?, product_type = ? WHERE id = ?",
+        "UPDATE products SET name = $1, description = $2, price_cents = $3, product_type = $4, stock = $5 WHERE id = $6",
     )
     .bind(&product.name)
     .bind(&product.description)
     .bind(product.price_cents)
-    .bind(product.stock)
     .bind(product.product_type.as_str())
-    .bind(product.id.to_string())
+    .bind(product.stock)
+    .bind(product.id)
     .execute(&mut *tx)
     .await
     .map_err(map_db_err)?;
@@ -260,18 +295,18 @@ pub async fn update_product(
     }
 
     // Replace details
-    sqlx::query("DELETE FROM product_details WHERE product_id = ?")
-        .bind(product.id.to_string())
+    sqlx::query("DELETE FROM product_details WHERE product_id = $1")
+        .bind(product.id)
         .execute(&mut *tx)
         .await
         .map_err(map_db_err)?;
 
     for detail in input.details {
         sqlx::query(
-            "INSERT INTO product_details (id, product_id, detail_name, detail_value) VALUES (?, ?, ?, ?)",
+            "INSERT INTO product_details (id, product_id, detail_name, detail_value) VALUES ($1, $2, $3, $4)",
         )
-        .bind(Uuid::new_v4().to_string())
-        .bind(product.id.to_string())
+        .bind(Uuid::new_v4())
+        .bind(product.id)
         .bind(&detail.detail_name)
         .bind(&detail.detail_value)
         .execute(&mut *tx)
@@ -296,8 +331,17 @@ pub async fn delete_product(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, StatusCode> {
-    let result = sqlx::query("DELETE FROM products WHERE id = ?")
-        .bind(id.to_string())
+    let stock: Option<i64> = sqlx::query_scalar("SELECT stock FROM products WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(map_db_err)?;
+    let stock = stock.ok_or(StatusCode::NOT_FOUND)?;
+    if stock > 0 {
+        return Err(StatusCode::CONFLICT);
+    }
+    let result = sqlx::query("DELETE FROM products WHERE id = $1")
+        .bind(id)
         .execute(&state.db)
         .await
         .map_err(map_db_err)?;
@@ -325,13 +369,13 @@ pub async fn list_customers(
         sqlx::query(
             "SELECT id, first_name, last_name, middle_name, mobile_number, date_of_birth, email \
              FROM customers \
-             WHERE first_name LIKE ? \
-                OR last_name LIKE ? \
-                OR middle_name LIKE ? \
+             WHERE first_name LIKE $1 \
+                OR last_name LIKE $2 \
+                OR middle_name LIKE $3 \
                 OR EXISTS (
                     SELECT 1 FROM customer_details \
                     WHERE customer_details.customer_id = customers.id \
-                    AND detail_value LIKE ? \
+                    AND detail_value LIKE $4 \
                 )"
         )
         .bind(&pattern)
@@ -354,9 +398,9 @@ pub async fn list_customers(
     for row in rows {
         let mut customer = customer_from_row(&row)?;
         let details_rows = sqlx::query(
-            "SELECT customer_id, detail_name, detail_value FROM customer_details WHERE customer_id = ?",
+            "SELECT customer_id, detail_name, detail_value FROM customer_details WHERE customer_id = $1",
         )
-        .bind(customer.id.to_string())
+        .bind(customer.id)
         .fetch_all(&state.db)
         .await
         .map_err(map_db_err)?;
@@ -364,7 +408,7 @@ pub async fn list_customers(
         let details: Vec<CustomerDetails> = details_rows
             .into_iter()
             .map(|row| CustomerDetails {
-                customer_id: parse_uuid(row.get("customer_id")).unwrap_or_default(),
+                customer_id: row.get("customer_id"),
                 detail_name: row.get("detail_name"),
                 detail_value: row.get("detail_value"),
             })
@@ -407,14 +451,14 @@ pub async fn create_customer(
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
 
     sqlx::query(
-        "INSERT INTO customers (id, first_name, last_name, middle_name, mobile_number, date_of_birth, email) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO customers (id, first_name, last_name, middle_name, mobile_number, date_of_birth, email) VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
-    .bind(customer.id.to_string())
+    .bind(customer.id)
     .bind(&customer.first_name)
     .bind(&customer.last_name)
     .bind(&customer.middle_name)
     .bind(&customer.mobile_number)
-    .bind(&customer.date_of_birth)
+    .bind(customer.date_of_birth)
     .bind(&customer.email)
     .execute(&mut *tx)
     .await
@@ -422,10 +466,10 @@ pub async fn create_customer(
 
     for detail in input.details {
         sqlx::query(
-            "INSERT INTO customer_details (id, customer_id, detail_name, detail_value) VALUES (?, ?, ?, ?)",
+            "INSERT INTO customer_details (id, customer_id, detail_name, detail_value) VALUES ($1, $2, $3, $4)",
         )
-        .bind(Uuid::new_v4().to_string())
-        .bind(customer_id.to_string())
+        .bind(Uuid::new_v4())
+        .bind(customer_id)
         .bind(&detail.detail_name)
         .bind(&detail.detail_value)
         .execute(&mut *tx)
@@ -451,9 +495,9 @@ pub async fn get_customer(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Customer>, StatusCode> {
     let row = sqlx::query(
-        "SELECT id, first_name, last_name, middle_name, mobile_number, date_of_birth, email FROM customers WHERE id = ?",
+        "SELECT id, first_name, last_name, middle_name, mobile_number, date_of_birth, email FROM customers WHERE id = $1",
     )
-    .bind(id.to_string())
+    .bind(id)
     .fetch_optional(&state.db)
     .await
     .map_err(map_db_err)?
@@ -461,9 +505,9 @@ pub async fn get_customer(
 
     let mut customer = customer_from_row(&row)?;
     let details_rows = sqlx::query(
-        "SELECT customer_id, detail_name, detail_value FROM customer_details WHERE customer_id = ?",
+        "SELECT customer_id, detail_name, detail_value FROM customer_details WHERE customer_id = $1",
     )
-    .bind(customer.id.to_string())
+    .bind(customer.id)
     .fetch_all(&state.db)
     .await
     .map_err(map_db_err)?;
@@ -471,7 +515,7 @@ pub async fn get_customer(
     customer.details = details_rows
         .into_iter()
         .map(|row| CustomerDetails {
-            customer_id: parse_uuid(row.get("customer_id")).unwrap_or_default(),
+            customer_id: row.get("customer_id"),
             detail_name: row.get("detail_name"),
             detail_value: row.get("detail_value"),
         })
@@ -514,15 +558,15 @@ pub async fn update_customer(
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
 
     let result = sqlx::query(
-        "UPDATE customers SET first_name = ?, last_name = ?, middle_name = ?, mobile_number = ?, date_of_birth = ?, email = ? WHERE id = ?",
+        "UPDATE customers SET first_name = $1, last_name = $2, middle_name = $3, mobile_number = $4, date_of_birth = $5, email = $6 WHERE id = $7",
     )
     .bind(&customer.first_name)
     .bind(&customer.last_name)
     .bind(&customer.middle_name)
     .bind(&customer.mobile_number)
-    .bind(&customer.date_of_birth)
+    .bind(customer.date_of_birth)
     .bind(&customer.email)
-    .bind(customer.id.to_string())
+    .bind(customer.id)
     .execute(&mut *tx)
     .await
     .map_err(map_db_err)?;
@@ -532,18 +576,18 @@ pub async fn update_customer(
     }
 
     // Replace details
-    sqlx::query("DELETE FROM customer_details WHERE customer_id = ?")
-        .bind(customer.id.to_string())
+    sqlx::query("DELETE FROM customer_details WHERE customer_id = $1")
+        .bind(customer.id)
         .execute(&mut *tx)
         .await
         .map_err(map_db_err)?;
 
     for detail in input.details {
         sqlx::query(
-            "INSERT INTO customer_details (id, customer_id, detail_name, detail_value) VALUES (?, ?, ?, ?)",
+            "INSERT INTO customer_details (id, customer_id, detail_name, detail_value) VALUES ($1, $2, $3, $4)",
         )
-        .bind(Uuid::new_v4().to_string())
-        .bind(customer.id.to_string())
+        .bind(Uuid::new_v4())
+        .bind(customer.id)
         .bind(&detail.detail_name)
         .bind(&detail.detail_value)
         .execute(&mut *tx)
@@ -568,8 +612,8 @@ pub async fn delete_customer(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, StatusCode> {
-    let result = sqlx::query("DELETE FROM customers WHERE id = ?")
-        .bind(id.to_string())
+    let result = sqlx::query("DELETE FROM customers WHERE id = $1")
+        .bind(id)
         .execute(&state.db)
         .await
         .map_err(map_db_err)?;
@@ -592,12 +636,12 @@ pub async fn list_sales(
     State(state): State<AppState>,
     Query(params): Query<SalesSearchParams>,
 ) -> Result<Json<SalesItemsListResponse>, StatusCode> {
-    let mut query = "SELECT id, product_id, customer_id, date_of_sale, quantity, discount, total_cents, total_resolved, note FROM sale_items".to_string();
+    let mut query = "SELECT id, sale_id, product_id, customer_id, date_of_sale, quantity, discount, total_cents, total_resolved, note FROM sale_items".to_string();
     let mut args = Vec::new();
 
     let (start_date, end_date) = get_default_dates(params.start_date.clone(), params.end_date.clone());
 
-    query.push_str(" WHERE date(date_of_sale) >= date(?) AND date(date_of_sale) <= date(?)");
+    query.push_str(" WHERE date(date_of_sale) >= $1::date AND date(date_of_sale) <= $2::date");
     args.push(start_date);
     args.push(end_date);
     
@@ -610,7 +654,7 @@ pub async fn list_sales(
     let page = params.page.unwrap_or(1);
     let offset = (page - 1) * limit;
 
-    query.push_str(" LIMIT ? OFFSET ?");
+    query.push_str(" LIMIT $3 OFFSET $4");
     
     let mut sql_query = sqlx::query(&query);
     for arg in &args {
@@ -630,7 +674,7 @@ pub async fn list_sales(
     
     // Calculate total for the period (DB side query usually better, but for small datasets iterating is fine too. User asked for DB query)
     // Let's run a separate COUNT/SUM query as requested.
-    let sum_query = "SELECT SUM(total_cents) as total FROM sale_items WHERE date(date_of_sale) >= date(?) AND date(date_of_sale) <= date(?)".to_string();
+    let sum_query = "SELECT COALESCE(SUM(total_cents), 0)::bigint AS total FROM sale_items WHERE date(date_of_sale) >= $1::date AND date(date_of_sale) <= $2::date".to_string();
     
     let mut sql_sum_query = sqlx::query(&sum_query);
     for arg in &args {
@@ -656,8 +700,10 @@ pub async fn list_sales(
 )]
 pub async fn create_sale(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Json(input): Json<SaleItemInput>,
 ) -> Result<(StatusCode, Json<SaleItem>), StatusCode> {
+    let actor = stock::resolve_actor(&state.db, &claims).await?;
     let sale = SaleItem {
         id: Uuid::new_v4(),
         sale_id: input.sale_id,
@@ -673,33 +719,47 @@ pub async fn create_sale(
         price_per_item: None,
     };
 
-    sqlx::query(
-        "INSERT INTO sale_items (id, sale_id, product_id, customer_id, date_of_sale, quantity, discount, total_cents, total_resolved, note, product_name, price_per_item) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT name FROM products WHERE id = ?), (SELECT price_cents FROM products WHERE id = ?))",
+    let mut tx = state.db.begin().await.map_err(map_db_err)?;
+    stock::apply_sale_stock(
+        &mut tx,
+        actor.location_id,
+        &actor,
+        &format!("item {}", sale.id),
+        sale.sale_id,
+        &[(sale.product_id, sale.quantity)],
     )
-    .bind(sale.id.to_string())
-    .bind(sale.sale_id.map(|id| id.to_string()))
-    .bind(sale.product_id.to_string())
-    .bind(sale.customer_id.map(|id| id.to_string()))
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO sale_items (id, sale_id, product_id, customer_id, date_of_sale, quantity, discount, total_cents, total_resolved, note, product_name, price_per_item, location_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, (SELECT name FROM products WHERE id = $3), (SELECT price_cents FROM products WHERE id = $3), $11)",
+    )
+    .bind(sale.id)
+    .bind(sale.sale_id)
+    .bind(sale.product_id)
+    .bind(sale.customer_id)
     .bind(&sale.date_of_sale)
     .bind(sale.quantity)
     .bind(sale.discount)
     .bind(sale.total_cents)
     .bind(sale.total_resolved)
     .bind(&sale.note)
-    .bind(sale.product_id.to_string())
-    .bind(sale.product_id.to_string())
-    .execute(&state.db)
+    .bind(actor.location_id)
+    .execute(&mut *tx)
     .await
     .map_err(map_db_err)?;
 
     // Fetch the created item to get product_name and price_per_item and ensure consistency
-    let row = sqlx::query("SELECT sale_items.id, sale_items.sale_id, sale_items.product_id, sale_items.customer_id, sale_items.date_of_sale, sale_items.quantity, sale_items.discount, sale_items.total_cents, sale_items.total_resolved, sale_items.note, COALESCE(sale_items.product_name, products.name) as product_name, COALESCE(sale_items.price_per_item, products.price_cents) as price_per_item FROM sale_items LEFT JOIN products ON sale_items.product_id = products.id WHERE sale_items.id = ?")
-        .bind(sale.id.to_string())
-        .fetch_one(&state.db)
+    let row = sqlx::query("SELECT sale_items.id, sale_items.sale_id, sale_items.product_id, sale_items.customer_id, sale_items.date_of_sale, sale_items.quantity, sale_items.discount, sale_items.total_cents, sale_items.total_resolved, sale_items.note, COALESCE(sale_items.product_name, products.name) as product_name, COALESCE(sale_items.price_per_item, products.price_cents) as price_per_item FROM sale_items LEFT JOIN products ON sale_items.product_id = products.id WHERE sale_items.id = $1")
+        .bind(sale.id)
+        .fetch_one(&mut *tx)
         .await
         .map_err(map_db_err)?;
         
     let sale = sale_item_from_row(&row)?;
+    if let Some(sale_id) = sale.sale_id {
+        recompute_sale_totals(&mut tx, sale_id).await?;
+    }
+    tx.commit().await.map_err(map_db_err)?;
 
     Ok((StatusCode::CREATED, Json(sale)))
 }
@@ -714,8 +774,29 @@ pub async fn create_sale(
 )]
 pub async fn create_sales_transaction(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Json(input): Json<shared::models::SaleInput>,
 ) -> Result<(StatusCode, Json<shared::models::Sale>), StatusCode> {
+    let is_admin = StaffRole::from_str(&claims.role)
+        .map(|role| role.is_admin())
+        .unwrap_or(false);
+    let staff_responsible = if is_admin && !input.staff_responsible.is_nil() {
+        input.staff_responsible
+    } else {
+        Uuid::parse_str(&claims.sub).map_err(|_| StatusCode::UNAUTHORIZED)?
+    };
+
+    let sale_actor = stock::resolve_actor_for_staff(&state.db, staff_responsible).await?;
+    let performer = stock::resolve_actor(&state.db, &claims)
+        .await
+        .unwrap_or_else(|_| sale_actor.clone());
+    let movement_actor = stock::ActorContext {
+        staff_id: performer.staff_id,
+        staff_name: performer.staff_name,
+        location_id: sale_actor.location_id,
+        location_name: sale_actor.location_name.clone(),
+    };
+
     let sale_id = Uuid::new_v4();
     let mut sale = shared::models::Sale {
         id: sale_id,
@@ -739,67 +820,94 @@ pub async fn create_sales_transaction(
         discount: input.discount,
         total_resolved: input.total_resolved,
         sales_channel: input.sales_channel,
-        staff_responsible: input.staff_responsible,
-        company_branch: input.company_branch,
+        staff_responsible,
+        company_branch: sale_actor.location_name.clone(),
         car_number: input.car_number,
         receipt_number: input.receipt_number,
+        customer_name: None,
+        staff_name: None,
     };
 
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
 
+    if !sale.receipt_number.is_empty() {
+        let existing = sqlx::query(
+            "SELECT sales.*, \
+                NULLIF(TRIM(COALESCE(customers.first_name, '') || ' ' || COALESCE(customers.last_name, '')), '') AS customer_name, \
+                NULLIF(TRIM(COALESCE(staff.first_name, '') || ' ' || COALESCE(staff.last_name, '')), '') AS staff_name \
+             FROM sales \
+             LEFT JOIN customers ON sales.customer_id = customers.id \
+             LEFT JOIN staff ON sales.staff_responsible = staff.id \
+             WHERE sales.location_id = $1 AND sales.receipt_number = $2",
+        )
+        .bind(sale_actor.location_id)
+        .bind(&sale.receipt_number)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_db_err)?;
+        if let Some(row) = existing {
+            let mut existing_sale = sale_from_row(&row)?;
+            existing_sale.sale_items = fetch_sale_items(&mut tx, existing_sale.id).await?;
+            tx.commit().await.map_err(map_db_err)?;
+            return Ok((StatusCode::CREATED, Json(existing_sale)));
+        }
+    }
+
     sqlx::query(
-        "INSERT INTO sales (id, customer_id, date_and_time, total_cents, discount, total_resolved, sales_channel, staff_responsible, company_branch, car_number, receipt_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO sales (id, customer_id, date_and_time, total_cents, discount, total_resolved, sales_channel, staff_responsible, company_branch, car_number, receipt_number, location_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     )
-    .bind(sale.id.to_string())
-    .bind(sale.customer_id.map(|id| id.to_string()))
+    .bind(sale.id)
+    .bind(sale.customer_id)
     .bind(&sale.date_and_time)
     .bind(sale.total_cents)
     .bind(sale.discount)
     .bind(sale.total_resolved)
     .bind(sale.sales_channel.to_string())
-    .bind(sale.staff_responsible.to_string())
+    .bind(sale.staff_responsible)
     .bind(&sale.company_branch)
     .bind(&sale.car_number)
     .bind(&sale.receipt_number)
+    .bind(sale_actor.location_id)
     .execute(&mut *tx)
     .await
     .map_err(map_db_err)?;
 
+    let stock_items: Vec<(Uuid, i64)> = input
+        .sale_items
+        .iter()
+        .map(|item| (item.product_id, item.quantity))
+        .collect();
+    stock::apply_sale_stock(
+        &mut tx,
+        sale_actor.location_id,
+        &movement_actor,
+        &sale.receipt_number,
+        Some(sale.id),
+        &stock_items,
+    )
+    .await?;
+
     for item in &sale.sale_items {
         sqlx::query(
-            "INSERT INTO sale_items (id, sale_id, product_id, customer_id, date_of_sale, quantity, discount, total_cents, total_resolved, note, product_name, price_per_item) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT name FROM products WHERE id = ?), (SELECT price_cents FROM products WHERE id = ?))",
+            "INSERT INTO sale_items (id, sale_id, product_id, customer_id, date_of_sale, quantity, discount, total_cents, total_resolved, note, product_name, price_per_item, location_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, (SELECT name FROM products WHERE id = $3), (SELECT price_cents FROM products WHERE id = $3), $11)",
         )
-        .bind(item.id.to_string())
-        .bind(item.sale_id.map(|id| id.to_string()))
-        .bind(item.product_id.to_string())
-        .bind(item.customer_id.map(|id| id.to_string()))
+        .bind(item.id)
+        .bind(item.sale_id)
+        .bind(item.product_id)
+        .bind(item.customer_id)
         .bind(&item.date_of_sale)
         .bind(item.quantity)
         .bind(item.discount)
         .bind(item.total_cents)
         .bind(item.total_resolved)
         .bind(&item.note)
-        .bind(item.product_id.to_string())
-        .bind(item.product_id.to_string())
+        .bind(sale_actor.location_id)
         .execute(&mut *tx)
         .await
         .map_err(map_db_err)?;
     }
 
-    // Re-fetch items to get product_names and price_per_item
-    let items_rows = sqlx::query(
-        "SELECT sale_items.id, sale_items.sale_id, sale_items.product_id, sale_items.customer_id, sale_items.date_of_sale, sale_items.quantity, sale_items.discount, sale_items.total_cents, sale_items.total_resolved, sale_items.note, COALESCE(sale_items.product_name, products.name) as product_name, COALESCE(sale_items.price_per_item, products.price_cents) as price_per_item 
-         FROM sale_items 
-         LEFT JOIN products ON sale_items.product_id = products.id 
-         WHERE sale_id = ?"
-    )
-    .bind(sale.id.to_string())
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(map_db_err)?;
-
-    let items = items_rows.into_iter().map(|r| sale_item_from_row(&r)).collect::<Result<Vec<_>, _>>()?;
-    sale.sale_items = items;
+    sale.sale_items = fetch_sale_items(&mut tx, sale.id).await?;
 
     tx.commit().await.map_err(map_db_err)?;
 
@@ -816,16 +924,33 @@ pub async fn create_sales_transaction(
 )]
 pub async fn list_sales_transactions(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Query(params): Query<SalesSearchParams>,
 ) -> Result<Json<Vec<Sale>>, StatusCode> {
-    let mut query = "SELECT sales.* FROM sales LEFT JOIN customers ON sales.customer_id = customers.id".to_string();
+    let is_admin = StaffRole::from_str(&claims.role)
+        .map(|role| role.is_admin())
+        .unwrap_or(false);
+    let mut query = "SELECT sales.*, \
+            NULLIF(TRIM(COALESCE(customers.first_name, '') || ' ' || COALESCE(customers.last_name, '')), '') AS customer_name, \
+            NULLIF(TRIM(COALESCE(staff.first_name, '') || ' ' || COALESCE(staff.last_name, '')), '') AS staff_name \
+         FROM sales \
+         LEFT JOIN customers ON sales.customer_id = customers.id \
+         LEFT JOIN staff ON sales.staff_responsible = staff.id"
+        .to_string();
     let mut conditions = Vec::new();
     let mut args = Vec::new();
+    let mut placeholder = 1;
 
     if let Some(q) = &params.query {
         if !q.is_empty() {
             let pattern = format!("%{}%", q);
-            conditions.push("(customers.first_name LIKE ? OR customers.last_name LIKE ? OR sales.receipt_number LIKE ?)");
+            conditions.push(format!(
+                "(customers.first_name LIKE ${p} OR customers.last_name LIKE ${p2} OR sales.receipt_number LIKE ${p3})",
+                p = placeholder,
+                p2 = placeholder + 1,
+                p3 = placeholder + 2
+            ));
+            placeholder += 3;
             args.push(pattern.clone());
             args.push(pattern.clone());
             args.push(pattern.clone());
@@ -834,16 +959,24 @@ pub async fn list_sales_transactions(
 
     if let Some(start) = &params.start_date {
         if !start.is_empty() {
-             conditions.push("sales.date_and_time >= ?");
+             conditions.push(format!("sales.date_and_time >= ${placeholder}::timestamptz"));
+             placeholder += 1;
              args.push(start.clone());
         }
     }
     
     if let Some(end) = &params.end_date {
         if !end.is_empty() {
-             conditions.push("sales.date_and_time <= ?");
+             conditions.push(format!("sales.date_and_time < (${placeholder}::date + INTERVAL '1 day')"));
+             placeholder += 1;
              args.push(end.clone());
         }
+    }
+
+    if !is_admin {
+        conditions.push(format!("sales.staff_responsible = ${placeholder}::uuid"));
+        placeholder += 1;
+        args.push(claims.sub.clone());
     }
 
     if !conditions.is_empty() {
@@ -851,14 +984,17 @@ pub async fn list_sales_transactions(
         query.push_str(&conditions.join(" AND "));
     }
     
-    query.push_str(" ORDER BY sales.date_and_time DESC");
+    query.push_str(" ORDER BY sales.date_and_time DESC, sales.id DESC");
 
     // Pagination
     let limit = params.limit.unwrap_or(20);
     let page = params.page.unwrap_or(1);
     let offset = (page - 1) * limit;
 
-    query.push_str(" LIMIT ? OFFSET ?");
+    query.push_str(&format!(
+        " LIMIT ${placeholder} OFFSET ${next}",
+        next = placeholder + 1
+    ));
     
     let mut sql_query = sqlx::query(&query);
     for arg in &args {
@@ -889,25 +1025,41 @@ pub async fn list_sales_transactions(
 )]
 pub async fn get_sales_transaction(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Sale>, StatusCode> {
-    let row = sqlx::query("SELECT * FROM sales WHERE id = ?")
-        .bind(id.to_string())
+    let is_admin = StaffRole::from_str(&claims.role)
+        .map(|role| role.is_admin())
+        .unwrap_or(false);
+
+    let row = sqlx::query(
+        "SELECT sales.*, \
+            NULLIF(TRIM(COALESCE(customers.first_name, '') || ' ' || COALESCE(customers.last_name, '')), '') AS customer_name, \
+            NULLIF(TRIM(COALESCE(staff.first_name, '') || ' ' || COALESCE(staff.last_name, '')), '') AS staff_name \
+         FROM sales \
+         LEFT JOIN customers ON sales.customer_id = customers.id \
+         LEFT JOIN staff ON sales.staff_responsible = staff.id \
+         WHERE sales.id = $1",
+    )
+    .bind(id)
         .fetch_optional(&state.db)
         .await
         .map_err(map_db_err)?
         .ok_or(StatusCode::NOT_FOUND)?;
 
     let mut sale = sale_from_row(&row)?;
+    if !is_admin && sale.staff_responsible.to_string() != claims.sub {
+        return Err(StatusCode::FORBIDDEN);
+    }
 
     // Fetch items
     let items_rows = sqlx::query(
         "SELECT sale_items.id, sale_items.sale_id, sale_items.product_id, sale_items.customer_id, sale_items.date_of_sale, sale_items.quantity, sale_items.discount, sale_items.total_cents, sale_items.total_resolved, sale_items.note, COALESCE(sale_items.product_name, products.name) as product_name, COALESCE(sale_items.price_per_item, products.price_cents) as price_per_item 
          FROM sale_items 
          LEFT JOIN products ON sale_items.product_id = products.id 
-         WHERE sale_id = ?"
+         WHERE sale_id = $1"
     )
-    .bind(sale.id.to_string())
+    .bind(sale.id)
     .fetch_all(&state.db)
     .await
     .map_err(map_db_err)?;
@@ -931,9 +1083,9 @@ pub async fn get_sale(
     Path(id): Path<Uuid>,
 ) -> Result<Json<SaleItem>, StatusCode> {
     let row = sqlx::query(
-        "SELECT id, product_id, customer_id, date_of_sale, quantity, discount, total_cents, total_resolved, note FROM sale_items WHERE id = ?",
+        "SELECT id, sale_id, product_id, customer_id, date_of_sale, quantity, discount, total_cents, total_resolved, note FROM sale_items WHERE id = $1",
     )
-    .bind(id.to_string())
+    .bind(id)
     .fetch_optional(&state.db)
     .await
     .map_err(map_db_err)?
@@ -953,7 +1105,7 @@ pub async fn get_today_sales(
     State(state): State<AppState>,
 ) -> Result<Json<shared::models::SalesStats>, StatusCode> {
     let row = sqlx::query(
-        "SELECT SUM(total_resolved) as total, COUNT(*) as count FROM sale_items WHERE date(date_of_sale) = date('now')",
+        "SELECT COALESCE(SUM(total_resolved), 0)::bigint AS total, COUNT(*) AS count FROM sale_items WHERE date(date_of_sale) = CURRENT_DATE",
     )
     .fetch_one(&state.db)
     .await
@@ -978,25 +1130,19 @@ pub async fn get_today_sales(
 pub async fn get_weekly_sales_stats(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<shared::models::DailySales>>, StatusCode> {
-    // Logic: Find the most recent Monday (or today if it's Monday) and query from there.
-    // In SQLite, DATE('now', 'weekday 1') returns the *next* Monday if today is not Monday, 
-    // or today if it is Monday... wait, 'weekday 1' is Sunday in some systems?
-    // SQLite: 0=Sunday, 1=Monday, ..., 6=Saturday.
-    // Date('now', '-6 days', 'weekday 1') allows us to go back to previous monday.
-    
-    // Let's rely on rust-chrono for date calc to be safe and consistent.
+    // Use chrono for date calculation so the week consistently starts on Monday.
     let now = Utc::now().date_naive();
     let days_since_monday = now.weekday().num_days_from_monday();
     let start_date = now - chrono::Duration::days(days_since_monday as i64); // This Monday
     
     let rows = sqlx::query(
-        "SELECT date(date_of_sale) as day, SUM(total_resolved) as total, COUNT(*) as count 
+        "SELECT to_char(date(date_of_sale), 'YYYY-MM-DD') AS day, COALESCE(SUM(total_resolved), 0)::bigint AS total, COUNT(*) AS count 
          FROM sale_items 
-         WHERE date(date_of_sale) >= date(?) 
+         WHERE date(date_of_sale) >= $1 
          GROUP BY day 
          ORDER BY day ASC",
     )
-    .bind(start_date.to_string())
+    .bind(start_date)
     .fetch_all(&state.db)
     .await
     .map_err(map_db_err)?;
@@ -1011,8 +1157,7 @@ pub async fn get_weekly_sales_stats(
     let today = now;
     
     // Create map for easy lookup
-    use std::collections::HashMap;
-    let mut sales_map: HashMap<String, (i64, i64)> = HashMap::new(); // (total, count)
+        let mut sales_map: HashMap<String, (i64, i64)> = HashMap::new(); // (total, count)
     for row in rows {
         let day: String = row.try_get("day").unwrap_or_default();
         let total: i64 = row.try_get("total").unwrap_or(0);
@@ -1045,6 +1190,93 @@ pub struct StatsRangeParams {
     pub end_date: Option<String>,
 }
 
+#[derive(Deserialize, IntoParams)]
+pub struct StaffStatsParams {
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub staff_id: Option<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/currency",
+    tag = "Utility",
+    security(("bearer_auth" = [])),
+    responses((status = 200, description = "Get the configured display currency symbol"))
+)]
+pub async fn get_currency() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "currency": std::env::var("CURRENCY_SYMBOL").unwrap_or_else(|_| "GHS".to_string())
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/sales/stats/by_staff",
+    tag = "Reports",
+    params(StaffStatsParams),
+    security(("bearer_auth" = [])),
+    responses((status = 200, description = "Get sales summaries grouped by staff", body = [StaffSalesSummary]))
+)]
+pub async fn get_sales_by_staff(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Query(params): Query<StaffStatsParams>,
+) -> Result<Json<Vec<StaffSalesSummary>>, StatusCode> {
+    let (start_date, end_date) = get_default_dates(params.start_date, params.end_date);
+    let is_admin = StaffRole::from_str(&claims.role)
+        .map(|role| role.is_admin())
+        .unwrap_or(false);
+
+    let mut query = "
+        SELECT sales.staff_responsible AS staff_id,
+               TRIM(staff.first_name || ' ' || staff.last_name) AS staff_name,
+               COALESCE(SUM(sales.total_resolved), 0)::bigint AS total_sales,
+               COUNT(*) AS transaction_count
+        FROM sales
+        JOIN staff ON staff.id = sales.staff_responsible
+        WHERE date(sales.date_and_time) >= $1::date
+          AND date(sales.date_and_time) <= $2::date
+    "
+    .to_string();
+
+    // Non-admin staff may only read their own summary.
+    let staff_id = if is_admin {
+        params
+            .staff_id
+            .filter(|id| !id.is_empty())
+            .map(|id| Uuid::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST))
+            .transpose()?
+    } else {
+        Some(Uuid::parse_str(&claims.sub).map_err(|_| StatusCode::UNAUTHORIZED)?)
+    };
+    if staff_id.is_some() {
+        query.push_str(" AND sales.staff_responsible = $3");
+    }
+    query.push_str(
+        " GROUP BY sales.staff_responsible, staff.first_name, staff.last_name \
+          ORDER BY total_sales DESC",
+    );
+
+    let mut sql_query = sqlx::query(&query).bind(start_date).bind(end_date);
+    if let Some(staff_id) = staff_id {
+        sql_query = sql_query.bind(staff_id);
+    }
+
+    let rows = sql_query.fetch_all(&state.db).await.map_err(map_db_err)?;
+    let mut results = Vec::with_capacity(rows.len());
+    for row in rows {
+        results.push(StaffSalesSummary {
+            staff_id: row.try_get("staff_id").unwrap_or_default(),
+            staff_name: row.try_get("staff_name").unwrap_or_default(),
+            total_sales_cents: row.try_get("total_sales").unwrap_or(0),
+            transaction_count: row.try_get("transaction_count").unwrap_or(0),
+        });
+    }
+
+    Ok(Json(results))
+}
+
 #[utoipa::path(
     get,
     path = "/api/sales/stats/top_products",
@@ -1063,10 +1295,10 @@ pub async fn get_top_products(
     let (start_date, end_date) = get_default_dates(params.start_date, params.end_date);
 
     let mut query = "
-        SELECT p.name as product_name, SUM(s.total_resolved) as total 
+        SELECT p.name as product_name, COALESCE(SUM(s.total_resolved), 0)::bigint as total 
         FROM sale_items s
         JOIN products p ON s.product_id = p.id
-        WHERE date(s.date_of_sale) >= date(?) AND date(s.date_of_sale) <= date(?)
+        WHERE date(s.date_of_sale) >= $1::date AND date(s.date_of_sale) <= $2::date
     ".to_string();
     
     let mut args = Vec::new();
@@ -1113,10 +1345,12 @@ pub async fn get_sales_by_product(
     let (start_date, end_date) = get_default_dates(params.start_date, params.end_date);
 
     let query = "
-        SELECT p.name as product_name, SUM(s.quantity) as total_quantity, SUM(s.total_resolved) as total_amount
+        SELECT p.name as product_name,
+               COALESCE(SUM(s.quantity), 0)::bigint as total_quantity,
+               COALESCE(SUM(s.total_resolved), 0)::bigint as total_amount
         FROM sale_items s
         JOIN products p ON s.product_id = p.id
-        WHERE date(s.date_of_sale) >= date(?) AND date(s.date_of_sale) <= date(?)
+        WHERE date(s.date_of_sale) >= $1::date AND date(s.date_of_sale) <= $2::date
         GROUP BY p.name
         ORDER BY total_amount DESC
     ";
@@ -1153,6 +1387,25 @@ fn get_default_dates(start: Option<String>, end: Option<String>) -> (String, Str
 
 
 
+async fn fetch_sale_items(
+    tx: &mut Transaction<'_, Postgres>,
+    sale_id: Uuid,
+) -> Result<Vec<SaleItem>, StatusCode> {
+    let rows = sqlx::query(
+        "SELECT sale_items.id, sale_items.sale_id, sale_items.product_id, sale_items.customer_id, sale_items.date_of_sale, sale_items.quantity, sale_items.discount, sale_items.total_cents, sale_items.total_resolved, sale_items.note, COALESCE(sale_items.product_name, products.name) as product_name, COALESCE(sale_items.price_per_item, products.price_cents) as price_per_item \
+         FROM sale_items \
+         LEFT JOIN products ON sale_items.product_id = products.id \
+         WHERE sale_id = $1",
+    )
+    .bind(sale_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    rows.into_iter()
+        .map(|row| sale_item_from_row(&row))
+        .collect()
+}
+
 #[utoipa::path(
     put,
     path = "/api/sales/{id}",
@@ -1164,54 +1417,89 @@ fn get_default_dates(start: Option<String>, end: Option<String>) -> (String, Str
 )]
 pub async fn update_sale(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Path(id): Path<Uuid>,
     Json(input): Json<SaleItemInput>,
 ) -> Result<Json<SaleItem>, StatusCode> {
-    let sale = SaleItem {
-        id,
-        sale_id: input.sale_id,
-        product_id: input.product_id,
-        customer_id: input.customer_id,
-        date_of_sale: input.date_of_sale,
-        quantity: input.quantity,
-        discount: input.discount,
-        total_cents: input.total_cents,
-        total_resolved: input.total_resolved,
-        note: input.note,
-        product_name: None,
-        price_per_item: None,
+    let mut tx = state.db.begin().await.map_err(map_db_err)?;
+    let existing = sqlx::query(
+        "SELECT sale_items.product_id, sale_items.quantity, sale_items.sale_id, sale_items.location_id, \
+                sales.staff_responsible, sales.receipt_number \
+         FROM sale_items JOIN sales ON sales.id = sale_items.sale_id \
+         WHERE sale_items.id = $1 FOR UPDATE OF sale_items",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(map_db_err)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    let is_admin = StaffRole::from_str(&claims.role)
+        .map(|role| role.is_admin())
+        .unwrap_or(false);
+    let owner: Uuid = existing.get("staff_responsible");
+    if !is_admin && owner.to_string() != claims.sub {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let sale_id: Uuid = existing
+        .try_get("sale_id")
+        .ok()
+        .flatten()
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let location_id: Uuid = existing.get("location_id");
+    let old_item = (existing.get::<Uuid, _>("product_id"), existing.get::<i64, _>("quantity"));
+    let receipt: String = existing.get("receipt_number");
+
+    let performer = stock::resolve_actor(&state.db, &claims).await?;
+    let actor = stock::ActorContext {
+        staff_id: performer.staff_id,
+        staff_name: performer.staff_name,
+        location_id,
+        location_name: performer.location_name,
     };
+    let reference = if receipt.is_empty() {
+        sale_id.to_string()
+    } else {
+        receipt
+    };
+    stock::reconcile_sale_item_stock(
+        &mut tx,
+        location_id,
+        &actor,
+        sale_id,
+        old_item,
+        (input.product_id, input.quantity),
+        &reference,
+    )
+    .await?;
 
     let result = sqlx::query(
-        "UPDATE sale_items SET product_id = ?, customer_id = ?, date_of_sale = ?, quantity = ?, discount = ?, total_cents = ?, total_resolved = ?, note = ?, product_name = (SELECT name FROM products WHERE id = ?), price_per_item = (SELECT price_cents FROM products WHERE id = ?) WHERE id = ?",
+        "UPDATE sale_items SET product_id = $1, customer_id = $2, date_of_sale = $3, quantity = $4, discount = $5, total_cents = $6, total_resolved = $7, note = $8, product_name = (SELECT name FROM products WHERE id = $1), price_per_item = (SELECT price_cents FROM products WHERE id = $1) WHERE id = $9",
     )
-    .bind(sale.product_id.to_string())
-    .bind(sale.customer_id.map(|id| id.to_string()))
-    .bind(&sale.date_of_sale)
-    .bind(sale.quantity)
-    .bind(sale.discount)
-    .bind(sale.total_cents)
-    .bind(sale.total_resolved)
-    .bind(&sale.note)
-    .bind(sale.product_id.to_string())
-    .bind(sale.product_id.to_string())
-    .bind(sale.id.to_string())
-    .execute(&state.db)
+    .bind(input.product_id)
+    .bind(input.customer_id)
+    .bind(&input.date_of_sale)
+    .bind(input.quantity)
+    .bind(input.discount)
+    .bind(input.total_cents)
+    .bind(input.total_resolved)
+    .bind(&input.note)
+    .bind(id)
+    .execute(&mut *tx)
     .await
     .map_err(map_db_err)?;
 
     if result.rows_affected() == 0 {
         return Err(StatusCode::NOT_FOUND);
     }
+    recompute_sale_totals(&mut tx, sale_id).await?;
 
-    // Fetch the updated item
-    let row = sqlx::query("SELECT sale_items.id, sale_items.sale_id, sale_items.product_id, sale_items.customer_id, sale_items.date_of_sale, sale_items.quantity, sale_items.discount, sale_items.total_cents, sale_items.total_resolved, sale_items.note, COALESCE(sale_items.product_name, products.name) as product_name, COALESCE(sale_items.price_per_item, products.price_cents) as price_per_item FROM sale_items LEFT JOIN products ON sale_items.product_id = products.id WHERE sale_items.id = ?")
-        .bind(sale.id.to_string())
-        .fetch_one(&state.db)
+    let row = sqlx::query("SELECT sale_items.id, sale_items.sale_id, sale_items.product_id, sale_items.customer_id, sale_items.date_of_sale, sale_items.quantity, sale_items.discount, sale_items.total_cents, sale_items.total_resolved, sale_items.note, COALESCE(sale_items.product_name, products.name) as product_name, COALESCE(sale_items.price_per_item, products.price_cents) as price_per_item FROM sale_items LEFT JOIN products ON sale_items.product_id = products.id WHERE sale_items.id = $1")
+        .bind(id)
+        .fetch_one(&mut *tx)
         .await
         .map_err(map_db_err)?;
-    
     let sale = sale_item_from_row(&row)?;
+    tx.commit().await.map_err(map_db_err)?;
 
     Ok(Json(sale))
 }
@@ -1226,22 +1514,232 @@ pub async fn update_sale(
 )]
 pub async fn delete_sale(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, StatusCode> {
-    let result = sqlx::query("DELETE FROM sale_items WHERE id = ?")
-        .bind(id.to_string())
-        .execute(&state.db)
+    let mut tx = state.db.begin().await.map_err(map_db_err)?;
+    let existing = sqlx::query(
+        "SELECT sale_items.product_id, sale_items.quantity, sale_items.sale_id, sale_items.location_id, \
+                sales.staff_responsible, sales.receipt_number \
+         FROM sale_items JOIN sales ON sales.id = sale_items.sale_id \
+         WHERE sale_items.id = $1 FOR UPDATE OF sale_items",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(map_db_err)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    let is_admin = StaffRole::from_str(&claims.role)
+        .map(|role| role.is_admin())
+        .unwrap_or(false);
+    let owner: Uuid = existing.get("staff_responsible");
+    if !is_admin && owner.to_string() != claims.sub {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let sale_id: Uuid = existing
+        .try_get("sale_id")
+        .ok()
+        .flatten()
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let location_id: Uuid = existing.get("location_id");
+    let item = (existing.get::<Uuid, _>("product_id"), existing.get::<i64, _>("quantity"));
+    let performer = stock::resolve_actor(&state.db, &claims).await?;
+    let actor = stock::ActorContext {
+        staff_id: performer.staff_id,
+        staff_name: performer.staff_name,
+        location_id,
+        location_name: performer.location_name,
+    };
+    stock::restore_sale_stock(
+        &mut tx,
+        location_id,
+        &actor,
+        sale_id,
+        &[item],
+        "Sale item deleted",
+    )
+    .await?;
+
+    sqlx::query("DELETE FROM sale_items WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
         .await
         .map_err(map_db_err)?;
+    recompute_sale_totals(&mut tx, sale_id).await?;
+    tx.commit().await.map_err(map_db_err)?;
 
-    if result.rows_affected() == 0 {
-        Ok(StatusCode::NOT_FOUND)
-    } else {
-        Ok(StatusCode::NO_CONTENT)
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn recompute_sale_totals(
+    tx: &mut Transaction<'_, Postgres>,
+    sale_id: Uuid,
+) -> Result<(), StatusCode> {
+    sqlx::query(
+        "UPDATE sales SET \
+            total_cents = COALESCE((SELECT SUM(total_cents) FROM sale_items WHERE sale_id = $1), 0), \
+            discount = COALESCE((SELECT SUM(discount) FROM sale_items WHERE sale_id = $1), 0), \
+            total_resolved = COALESCE((SELECT SUM(total_resolved) FROM sale_items WHERE sale_id = $1), 0) \
+         WHERE id = $1",
+    )
+    .bind(sale_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    Ok(())
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/sales_transactions/{id}",
+    tag = "Sales",
+    params(("id" = String, Path, description = "Sale UUID")),
+    request_body = shared::models::VoidTransactionInput,
+    security(("bearer_auth" = [])),
+    responses((status = 204, description = "Void a transaction, restore stock, and record the reason"), (status = 404))
+)]
+pub async fn void_sales_transaction(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<shared::models::VoidTransactionInput>,
+) -> Result<StatusCode, StatusCode> {
+    stock::require_admin(&claims)?;
+    if input.reason.trim().is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
     }
+    let performer = stock::resolve_actor(&state.db, &claims).await?;
+    let mut tx = state.db.begin().await.map_err(map_db_err)?;
+    let sale = sqlx::query("SELECT location_id FROM sales WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map_db_err)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let location_id: Uuid = sale.get("location_id");
+    let item_rows = sqlx::query("SELECT product_id, quantity FROM sale_items WHERE sale_id = $1")
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_db_err)?;
+    let items: Vec<(Uuid, i64)> = item_rows
+        .into_iter()
+        .map(|row| (row.get("product_id"), row.get("quantity")))
+        .collect();
+    let actor = stock::ActorContext {
+        staff_id: performer.staff_id,
+        staff_name: performer.staff_name,
+        location_id,
+        location_name: performer.location_name,
+    };
+    stock::restore_sale_stock(
+        &mut tx,
+        location_id,
+        &actor,
+        id,
+        &items,
+        input.reason.trim(),
+    )
+    .await?;
+    sqlx::query("DELETE FROM sales WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_db_err)?;
+    tx.commit().await.map_err(map_db_err)?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 
+pub const DEFAULT_BUSINESS_NAME: &str = "Myvlon Supermarket Chain";
+pub const DEFAULT_RECEIPT_FAREWELL_MESSAGE: &str = "Thanks for your Business!";
+
+fn normalized_business_name(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        DEFAULT_BUSINESS_NAME.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn normalized_farewell(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        DEFAULT_RECEIPT_FAREWELL_MESSAGE.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+async fn load_business_settings(pool: &sqlx::PgPool) -> Result<BusinessSettings, StatusCode> {
+    let row = sqlx::query(
+        "SELECT business_name, receipt_farewell_message FROM business_settings WHERE id = TRUE",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(map_db_err)?;
+
+    Ok(match row {
+        Some(row) => BusinessSettings {
+            business_name: normalized_business_name(&row.get::<String, _>("business_name")),
+            receipt_farewell_message: normalized_farewell(
+                &row.get::<String, _>("receipt_farewell_message"),
+            ),
+        },
+        None => BusinessSettings {
+            business_name: DEFAULT_BUSINESS_NAME.to_string(),
+            receipt_farewell_message: DEFAULT_RECEIPT_FAREWELL_MESSAGE.to_string(),
+        },
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/settings",
+    tag = "Settings",
+    security(("bearer_auth" = [])),
+    responses((status = 200, description = "Retrieve business receipt settings", body = BusinessSettings))
+)]
+pub async fn get_business_settings(
+    State(state): State<AppState>,
+) -> Result<Json<BusinessSettings>, StatusCode> {
+    Ok(Json(load_business_settings(&state.db).await?))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/settings",
+    tag = "Settings",
+    request_body = BusinessSettings,
+    security(("bearer_auth" = [])),
+    responses((status = 200, description = "Update business receipt settings", body = BusinessSettings))
+)]
+pub async fn update_business_settings(
+    State(state): State<AppState>,
+    Json(input): Json<BusinessSettings>,
+) -> Result<Json<BusinessSettings>, StatusCode> {
+    let settings = BusinessSettings {
+        business_name: normalized_business_name(&input.business_name),
+        receipt_farewell_message: normalized_farewell(&input.receipt_farewell_message),
+    };
+    sqlx::query(
+        "INSERT INTO business_settings (id, business_name, receipt_farewell_message, updated_at) \
+         VALUES (TRUE, $1, $2, now()) \
+         ON CONFLICT (id) DO UPDATE SET \
+             business_name = EXCLUDED.business_name, \
+             receipt_farewell_message = EXCLUDED.receipt_farewell_message, \
+             updated_at = now()",
+    )
+    .bind(&settings.business_name)
+    .bind(&settings.receipt_farewell_message)
+    .execute(&state.db)
+    .await
+    .map_err(map_db_err)?;
+
+    Ok(Json(settings))
+}
 
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct AuthRequest {
@@ -1276,7 +1774,7 @@ pub async fn login(
     Json(input): Json<AuthRequest>,
 ) -> Result<Json<AuthResponse>, StatusCode> {
     let row = sqlx::query(
-        "SELECT id, password_hash FROM staff WHERE username = ?",
+        "SELECT id, password_hash, role FROM staff WHERE username = $1",
     )
     .bind(&input.username)
     .fetch_optional(&state.db)
@@ -1284,8 +1782,9 @@ pub async fn login(
     .map_err(map_db_err)?
     .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    let staff_uuid: String = row.get("id");
+    let staff_uuid: Uuid = row.get("id");
     let password_hash: String = row.get("password_hash");
+    let role: String = row.get("role");
 
     if !verify_password(&input.password, &state.password_pepper, &password_hash)? {
         return Err(StatusCode::UNAUTHORIZED);
@@ -1296,9 +1795,9 @@ pub async fn login(
         .duration_since(UNIX_EPOCH)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let claims = Claims {
-        sub: staff_uuid,
-
+        sub: staff_uuid.to_string(),
         exp: (now.as_secs() + expires_in) as usize,
+        role,
     };
     let key = EncodingKey::from_secret(state.jwt_secret.as_bytes());
     let token = jsonwebtoken::encode(&Header::default(), &claims, &key)
@@ -1322,10 +1821,10 @@ pub async fn get_profile(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
 ) -> Result<Json<Staff>, StatusCode> {
-    let staff_uuid = claims.sub;
-    let staff = sqlx::query("SELECT * FROM staff WHERE id = ?")
+    let staff_uuid = Uuid::parse_str(&claims.sub).map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let staff = sqlx::query("SELECT s.*, l.name AS location_name FROM staff s LEFT JOIN locations l ON l.id = s.location_id WHERE s.id = $1")
         .bind(staff_uuid)
-        .map(|row: SqliteRow| staff_from_row(&row))
+        .map(|row: PgRow| staff_from_row(&row))
         .fetch_one(&state.db)
         .await
         .map_err(map_db_err)?;
@@ -1340,8 +1839,8 @@ pub async fn get_profile(
     responses((status = 200, description = "List all staff members", body = [Staff]))
 )]
 pub async fn list_staff(State(state): State<AppState>) -> Result<Json<Vec<Staff>>, StatusCode> {
-    let staff = sqlx::query("SELECT * FROM staff")
-        .map(|row: SqliteRow| staff_from_row(&row))
+    let staff = sqlx::query("SELECT s.*, l.name AS location_name FROM staff s LEFT JOIN locations l ON l.id = s.location_id ORDER BY s.first_name, s.last_name")
+        .map(|row: PgRow| staff_from_row(&row))
         .fetch_all(&state.db)
         .await
         .map_err(map_db_err)?;
@@ -1362,7 +1861,21 @@ pub async fn create_staff(
 ) -> Result<(StatusCode, Json<Staff>), StatusCode> {
     let password = input.password.ok_or(StatusCode::BAD_REQUEST)?;
     let password_hash = hash_password(&password, &state.password_pepper)?;
-    
+    let role = input.role.unwrap_or(StaffRole::Pos);
+
+    let location = sqlx::query(
+        "SELECT id, name FROM locations WHERE ($1::uuid IS NULL OR id = $1) AND is_active ORDER BY created_at LIMIT 1",
+    )
+    .bind(input.location_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(map_db_err)?;
+    let (location_id, location_name) = match location {
+        Some(row) => (Some(row.get("id")), Some(row.get("name"))),
+        None if role.is_admin() => (None, None),
+        None => return Err(StatusCode::BAD_REQUEST),
+    };
+
     let staff = Staff {
         id: Uuid::new_v4(),
         staff_id: input.staff_id,
@@ -1372,12 +1885,15 @@ pub async fn create_staff(
         photo_link: input.photo_link,
         username: input.username,
         password_hash,
+        role,
+        location_id,
+        location_name,
     };
 
     sqlx::query(
-        "INSERT INTO staff (id, staff_id, first_name, last_name, mobile_number, photo_link, username, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO staff (id, staff_id, first_name, last_name, mobile_number, photo_link, username, password_hash, role, location_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
-    .bind(staff.id.to_string())
+    .bind(staff.id)
     .bind(&staff.staff_id)
     .bind(&staff.first_name)
     .bind(&staff.last_name)
@@ -1385,6 +1901,8 @@ pub async fn create_staff(
     .bind(&staff.photo_link)
     .bind(&staff.username)
     .bind(&staff.password_hash)
+    .bind(staff.role.as_str())
+    .bind(staff.location_id)
     .execute(&state.db)
     .await
     .map_err(map_db_err)?;
@@ -1405,9 +1923,9 @@ pub async fn get_staff(
     Path(id): Path<String>,
 ) -> Result<Json<Staff>, StatusCode> {
     let staff_uuid = Uuid::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let staff = sqlx::query("SELECT * FROM staff WHERE id = ?")
-        .bind(staff_uuid.to_string())
-        .map(|row: SqliteRow| staff_from_row(&row))
+    let staff = sqlx::query("SELECT s.*, l.name AS location_name FROM staff s LEFT JOIN locations l ON l.id = s.location_id WHERE s.id = $1")
+        .bind(staff_uuid)
+        .map(|row: PgRow| staff_from_row(&row))
         .fetch_one(&state.db)
         .await
         .map_err(map_db_err)?;
@@ -1428,17 +1946,25 @@ pub async fn get_staff(
 )]
 pub async fn get_staff_transactions(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Path(id): Path<Uuid>,
     Query(params): Query<StatsRangeParams>,
 ) -> Result<Json<Vec<Sale>>, StatusCode> {
+    let is_admin = StaffRole::from_str(&claims.role)
+        .map(|role| role.is_admin())
+        .unwrap_or(false);
+    if !is_admin && claims.sub != id.to_string() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
     let (start_date, end_date) = get_default_dates(params.start_date, params.end_date);
 
-    let mut query = "SELECT * FROM sales WHERE staff_responsible = ? AND date(date_and_time) >= date(?) AND date(date_and_time) <= date(?)".to_string();
+    let mut query = "SELECT * FROM sales WHERE staff_responsible = $1 AND date(date_and_time) >= $2::date AND date(date_and_time) <= $3::date".to_string();
     
-    query.push_str(" ORDER BY date_and_time DESC");
+    query.push_str(" ORDER BY date_and_time DESC, id DESC");
 
     let rows = sqlx::query(&query)
-        .bind(id.to_string())
+        .bind(id)
         .bind(start_date)
         .bind(end_date)
         .fetch_all(&state.db)
@@ -1464,16 +1990,23 @@ pub async fn get_staff_transactions(
 )]
 pub async fn update_staff(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Path(id): Path<String>,
     Json(input): Json<StaffInput>,
 ) -> Result<Json<Staff>, StatusCode> {
-    let mut tx = state.db.begin().await.map_err(map_db_err)?;
     let staff_uuid = Uuid::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let is_admin = StaffRole::from_str(&claims.role)
+        .map(|role| role.is_admin())
+        .unwrap_or(false);
+    if !is_admin && claims.sub != staff_uuid.to_string() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let mut tx = state.db.begin().await.map_err(map_db_err)?;
 
     // Retrieve existing staff to keep password if not updated
-    let existing_staff = sqlx::query("SELECT * FROM staff WHERE id = ?")
-        .bind(staff_uuid.to_string())
-        .map(|row: SqliteRow| staff_from_row(&row))
+    let existing_staff = sqlx::query("SELECT s.*, l.name AS location_name FROM staff s LEFT JOIN locations l ON l.id = s.location_id WHERE s.id = $1")
+        .bind(staff_uuid)
+        .map(|row: PgRow| staff_from_row(&row))
         .fetch_one(&mut *tx)
         .await
         .map_err(map_db_err)?;
@@ -1489,6 +2022,30 @@ pub async fn update_staff(
         existing_staff.password_hash
     };
 
+    let role = if is_admin {
+        input.role.unwrap_or(existing_staff.role)
+    } else {
+        existing_staff.role
+    };
+    let target_location = if is_admin {
+        input.location_id.or(existing_staff.location_id)
+    } else {
+        existing_staff.location_id
+    };
+    let location = match target_location {
+        Some(id) => sqlx::query("SELECT id, name FROM locations WHERE id = $1 AND is_active")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_db_err)?,
+        None => None,
+    };
+    let (location_id, location_name) = match location {
+        Some(row) => (Some(row.get("id")), Some(row.get("name"))),
+        None if role.is_admin() && target_location.is_none() => (None, None),
+        None => return Err(StatusCode::BAD_REQUEST),
+    };
+
     let updated_staff = Staff {
         id: staff_uuid,
         staff_id: input.staff_id,
@@ -1498,10 +2055,13 @@ pub async fn update_staff(
         photo_link: input.photo_link,
         username: input.username,
         password_hash,
+        role,
+        location_id,
+        location_name,
     };
 
     sqlx::query(
-        "UPDATE staff SET staff_id = ?, first_name = ?, last_name = ?, mobile_number = ?, photo_link = ?, username = ?, password_hash = ? WHERE id = ?",
+        "UPDATE staff SET staff_id = $1, first_name = $2, last_name = $3, mobile_number = $4, photo_link = $5, username = $6, password_hash = $7, role = $8, location_id = $9 WHERE id = $10",
     )
     .bind(&updated_staff.staff_id)
     .bind(&updated_staff.first_name)
@@ -1510,7 +2070,9 @@ pub async fn update_staff(
     .bind(&updated_staff.photo_link)
     .bind(&updated_staff.username)
     .bind(&updated_staff.password_hash)
-    .bind(staff_uuid.to_string())
+    .bind(updated_staff.role.as_str())
+    .bind(updated_staff.location_id)
+    .bind(staff_uuid)
     .execute(&mut *tx)
     .await
     .map_err(map_db_err)?;
@@ -1533,8 +2095,8 @@ pub async fn delete_staff(
     Path(id): Path<String>,
 ) -> Result<StatusCode, StatusCode> {
     let staff_uuid = Uuid::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let result = sqlx::query("DELETE FROM staff WHERE id = ?")
-        .bind(staff_uuid.to_string())
+    let result = sqlx::query("DELETE FROM staff WHERE id = $1")
+        .bind(staff_uuid)
         .execute(&state.db)
         .await
         .map_err(map_db_err)?;
@@ -1546,13 +2108,13 @@ pub async fn delete_staff(
     }
 }
 
-fn product_from_row(row: &SqliteRow) -> Result<Product, StatusCode> {
+fn product_from_row(row: &PgRow) -> Result<Product, StatusCode> {
     let product_type: String = row.get("product_type");
     let product_type = ProductType::from_str(&product_type)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok(Product {
-        id: parse_uuid(row.get("id"))?,
+        id: row.get("id"),
         name: row.get("name"),
         description: row.get("description"),
         price_cents: row.get("price_cents"),
@@ -1562,9 +2124,9 @@ fn product_from_row(row: &SqliteRow) -> Result<Product, StatusCode> {
     })
 }
 
-fn customer_from_row(row: &SqliteRow) -> Result<Customer, StatusCode> {
+fn customer_from_row(row: &PgRow) -> Result<Customer, StatusCode> {
     Ok(Customer {
-        id: parse_uuid(row.get("id"))?,
+        id: row.get("id"),
         first_name: row.get("first_name"),
         last_name: row.get("last_name"),
         middle_name: row.get("middle_name"),
@@ -1575,24 +2137,12 @@ fn customer_from_row(row: &SqliteRow) -> Result<Customer, StatusCode> {
     })
 }
 
-fn sale_item_from_row(row: &SqliteRow) -> Result<SaleItem, StatusCode> {
-    let sale_id_str: Option<String> = row.get("sale_id");
-    let sale_id = match sale_id_str {
-        Some(s) => Some(parse_uuid(s)?),
-        None => None,
-    };
-    
-    let customer_id_str: Option<String> = row.get("customer_id");
-    let customer_id = match customer_id_str {
-        Some(s) => Some(parse_uuid(s)?),
-        None => None,
-    };
-
+fn sale_item_from_row(row: &PgRow) -> Result<SaleItem, StatusCode> {
     Ok(SaleItem {
-        id: parse_uuid(row.get("id"))?,
-        sale_id,
-        product_id: parse_uuid(row.get("product_id"))?,
-        customer_id,
+        id: row.get("id"),
+        sale_id: row.get("sale_id"),
+        product_id: row.get("product_id"),
+        customer_id: row.get("customer_id"),
         date_of_sale: row.get("date_of_sale"),
         quantity: row.get("quantity"),
         discount: row.get("discount"),
@@ -1604,35 +2154,32 @@ fn sale_item_from_row(row: &SqliteRow) -> Result<SaleItem, StatusCode> {
     })
 }
 
-fn sale_from_row(row: &SqliteRow) -> Result<Sale, StatusCode> {
+fn sale_from_row(row: &PgRow) -> Result<Sale, StatusCode> {
     let sales_channel_str: String = row.get("sales_channel");
     let sales_channel = shared::models::SalesChannel::from_str(&sales_channel_str).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let customer_id_str: Option<String> = row.get("customer_id");
-    let customer_id = match customer_id_str {
-        Some(s) => Some(parse_uuid(s)?),
-        None => None,
-    };
-
     Ok(Sale {
-        id: parse_uuid(row.get("id"))?,
-        customer_id,
+        id: row.get("id"),
+        customer_id: row.get("customer_id"),
         date_and_time: row.get("date_and_time"),
         sale_items: vec![],
         total_cents: row.get("total_cents"),
         discount: row.get("discount"),
         total_resolved: row.get("total_resolved"),
         sales_channel,
-        staff_responsible: parse_uuid(row.get("staff_responsible"))?,
+        staff_responsible: row.get("staff_responsible"),
         company_branch: row.get("company_branch"),
         car_number: row.get("car_number"),
         receipt_number: row.get("receipt_number"),
+        customer_name: row.try_get("customer_name").unwrap_or(None),
+        staff_name: row.try_get("staff_name").unwrap_or(None),
     })
 }
 
-fn staff_from_row(row: &SqliteRow) -> Staff {
+fn staff_from_row(row: &PgRow) -> Staff {
+    let role: String = row.get("role");
     Staff {
-        id: Uuid::parse_str(row.get("id")).unwrap_or_default(),
+        id: row.get("id"),
         staff_id: row.get("staff_id"),
         first_name: row.get("first_name"),
         last_name: row.get("last_name"),
@@ -1640,17 +2187,19 @@ fn staff_from_row(row: &SqliteRow) -> Staff {
         photo_link: row.get("photo_link"),
         username: row.get("username"),
         password_hash: row.get("password_hash"),
+        role: StaffRole::from_str(&role).unwrap_or(StaffRole::Pos),
+        location_id: row.try_get("location_id").ok().flatten(),
+        location_name: row.try_get("location_name").ok().flatten(),
     }
-}
-
-fn parse_uuid(value: String) -> Result<Uuid, StatusCode> {
-    Uuid::parse_str(&value).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 fn map_db_err(err: sqlx::Error) -> StatusCode {
     match err {
         sqlx::Error::RowNotFound => StatusCode::NOT_FOUND,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => {
+            eprintln!("database error: {err}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
     }
 }
 

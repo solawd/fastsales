@@ -316,12 +316,16 @@ pub fn ProductEditPage() -> impl IntoView {
                                 />
                             </div>
                             <div style="display: flex; flex-direction: column; gap: 0.5rem; flex: 1;">
-                                <label style="font-weight: 500;">"Stock"</label>
+                                <label style="font-weight: 500;">"Initial Stock"</label>
                                 <input 
                                     type="number" 
                                     prop:value=stock
+                                    disabled=move || !is_create() || prod_type.get() == "service"
                                     on:input=move |ev| set_stock.set(event_target_value(&ev).parse().unwrap_or(0))
                                 />
+                                <span style="font-size: 0.8rem; color: var(--text-muted);">
+                                    {move || if !is_create() { "Stock is managed from Stock Management." } else { "Recorded at your assigned location." }}
+                                </span>
                             </div>
                         </div>
 

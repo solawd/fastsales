@@ -76,6 +76,8 @@ pub fn ProfilePage() -> impl IntoView {
             photo_link: photo_link.get(),
             username: username.get(),
             password: if password.get().is_empty() { None } else { Some(password.get()) },
+            role: None,
+            location_id: None,
         };
 
         #[cfg(target_arch = "wasm32")]

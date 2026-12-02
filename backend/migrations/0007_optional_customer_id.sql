@@ -1,19 +1,18 @@
--- Make customer_id optional in sale_items
--- We need to recreate the table because SQLite has limited ALTER TABLE support for modifying column constraints.
+-- Make customer_id optional in sale_items.
 
 CREATE TABLE IF NOT EXISTS sale_items_new (
-    id TEXT PRIMARY KEY,
-    sale_id TEXT,
-    product_id TEXT NOT NULL,
-    customer_id TEXT, -- Now nullable
-    date_of_sale TEXT NOT NULL,
-    quantity INTEGER NOT NULL,
-    discount INTEGER NOT NULL,
-    total_cents INTEGER NOT NULL,
-    total_resolved INTEGER NOT NULL,
+    id UUID PRIMARY KEY,
+    sale_id UUID,
+    product_id UUID NOT NULL,
+    customer_id UUID,
+    date_of_sale TIMESTAMPTZ NOT NULL,
+    quantity BIGINT NOT NULL,
+    discount BIGINT NOT NULL,
+    total_cents BIGINT NOT NULL,
+    total_resolved BIGINT NOT NULL,
     note TEXT,
     product_name TEXT,
-    price_per_item INTEGER
+    price_per_item BIGINT
 );
 
 -- Copy data

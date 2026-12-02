@@ -5,6 +5,7 @@ use leptos_router::{A, use_location, use_navigate};
 pub fn Sidebar() -> impl IntoView {
     let location = use_location();
     let _navigate = use_navigate();
+    let role = use_context::<ReadSignal<String>>().unwrap_or_else(|| create_signal(String::new()).0);
     
     let handle_logout = move |_| {
         #[cfg(target_arch = "wasm32")]
@@ -46,9 +47,28 @@ pub fn Sidebar() -> impl IntoView {
             <nav style=nav_style>
                 <ul style=ul_style>
                     <li>
+                        <A href="/pos" class={move || if location.pathname.get().starts_with("/pos") { "sidebar-link active" } else { "sidebar-link" }}>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"></circle><circle cx="20" cy="21" r="1"></circle><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path></svg>
+                            "POS"
+                        </A>
+                    </li>
+                    <li>
+                        <A href="/transactions-history" class={move || if location.pathname.get().starts_with("/transactions-history") { "sidebar-link active" } else { "sidebar-link" }}>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5h5"></path><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"></path><polyline points="12 7 12 12 15 15"></polyline></svg>
+                            "Transactions History"
+                        </A>
+                    </li>
+                    <Show when=move || role.get() != "pos">
+                    <li>
                         <A href="/dashboard" class={move || if location.pathname.get() == "/dashboard" || location.pathname.get() == "/" { "sidebar-link active" } else { "sidebar-link" }}>
                             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
                             "Dashboard"
+                        </A>
+                    </li>
+                    <li>
+                        <A href="/stock" class={move || if location.pathname.get().starts_with("/stock") { "sidebar-link active" } else { "sidebar-link" }}>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"></path><path d="M5 21V7l7-4 7 4v14"></path><path d="M9 21v-6h6v6"></path><path d="M9 10h.01"></path><path d="M15 10h.01"></path></svg>
+                            "Stock"
                         </A>
                     </li>
                     <li>
@@ -58,9 +78,9 @@ pub fn Sidebar() -> impl IntoView {
                         </A>
                     </li>
                     <li>
-                        <A href="/sales" class={move || if location.pathname.get().starts_with("/sales") { "sidebar-link active" } else { "sidebar-link" }}>
+                        <A href="/transactions" class={move || { let path = location.pathname.get(); if path == "/transactions" || path.starts_with("/transactions/") { "sidebar-link active" } else { "sidebar-link" } }}>
                             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline><polyline points="17 6 23 6 23 12"></polyline></svg>
-                            "Sales"
+                            "Transactions"
                         </A>
                     </li>
                     <li>
@@ -76,11 +96,18 @@ pub fn Sidebar() -> impl IntoView {
                         </A>
                     </li>
                     <li>
+                        <A href="/settings" class={move || if location.pathname.get().starts_with("/settings") { "sidebar-link active" } else { "sidebar-link" }}>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+                            "Settings"
+                        </A>
+                    </li>
+                    <li>
                         <A href="/staff" class={move || if location.pathname.get().starts_with("/staff") { "sidebar-link active" } else { "sidebar-link" }}>
                             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><polyline points="17 11 19 13 23 9"></polyline></svg>
                             "Staff"
                         </A>
                     </li>
+                    </Show>
                 </ul>
             </nav>
             <div style="margin-top: auto;">

@@ -1,6 +1,6 @@
 use leptos::*;
 use leptos_router::*;
-use shared::models::{Sale, SaleInput, SaleItem, SaleItemInput, SalesChannel, Product, Customer}; 
+use shared::models::{Sale, SaleInput, SaleItem, SaleItemInput, SalesChannel, Product, Customer, Staff}; 
 use uuid::Uuid;
 use chrono::{Utc, NaiveDate, DateTime};
 use crate::utils::CURRENCY;
@@ -153,6 +153,57 @@ pub fn SalesDetailPage() -> impl IntoView {
     
     let (sale, set_sale) = create_signal(None::<Sale>);
     let (customer_name, set_customer_name) = create_signal(String::new());
+    let role = use_context::<ReadSignal<String>>()
+        .unwrap_or_else(|| create_signal(String::new()).0);
+    let navigate = use_navigate();
+    let (void_open, set_void_open) = create_signal(false);
+    let (void_reason, set_void_reason) = create_signal(String::new());
+    let (void_error, set_void_error) = create_signal(Option::<String>::None);
+    let (voiding, set_voiding) = create_signal(false);
+
+    let submit_void = store_value(std::rc::Rc::new(move |_: web_sys::MouseEvent| {
+        let sale_id = id();
+        let reason = void_reason.get();
+        if reason.trim().is_empty() {
+            set_void_error.set(Some("A void reason is required.".to_string()));
+            return;
+        }
+        let navigate = navigate.clone();
+        #[cfg(target_arch = "wasm32")]
+        spawn_local(async move {
+            let token = window()
+                .local_storage()
+                .ok()
+                .flatten()
+                .and_then(|storage| storage.get_item("jwt_token").ok().flatten())
+                .unwrap_or_default();
+            set_voiding.set(true);
+            set_void_error.set(None);
+            let body = serde_json::json!({ "reason": reason });
+            let result = Request::delete(&format!("/api/sales_transactions/{sale_id}"))
+                .header("Authorization", &format!("Bearer {}", token))
+                .header("Content-Type", "application/json")
+                .body(body.to_string())
+                .unwrap()
+                .send()
+                .await;
+            match result {
+                Ok(res) if res.ok() => navigate("/transactions", Default::default()),
+                Ok(res) if res.status() == 409 => set_void_error.set(Some(
+                    "The transaction could not be voided because stock could not be restored."
+                        .to_string(),
+                )),
+                Ok(res) => set_void_error.set(Some(format!(
+                    "Could not void the transaction (HTTP {}).",
+                    res.status()
+                ))),
+                Err(_) => set_void_error.set(Some(
+                    "Network error while voiding the transaction.".to_string(),
+                )),
+            }
+            set_voiding.set(false);
+        });
+    }));
 
     create_effect(move |_| {
         let sale_id = id();
@@ -188,19 +239,70 @@ pub fn SalesDetailPage() -> impl IntoView {
     view! {
         <div>
              <div style="margin-bottom: 2rem;">
-                <A href="/sales" attr:style="color: var(--text-muted); text-decoration: none;">"← Back to Sales"</A>
-                <h1 style="font-size: 2rem; font-weight: 700; color: var(--text-heading); margin-top: 0.5rem;">"Sale Details"</h1>
+                <A href="/transactions" attr:style="color: var(--text-muted); text-decoration: none;">"← Back to Transactions"</A>
+                <h1 style="font-size: 2rem; font-weight: 700; color: var(--text-heading); margin-top: 0.5rem;">"Transaction Details"</h1>
             </div>
 
             {move || match sale.get() {
-                Some(s) => view! {
+                Some(s) => {
+                    view! {
+                    <div style="display: flex; justify-content: flex-end; gap: 0.75rem; margin-bottom: 1rem;">
+                        <a
+                            href=format!("/transactions/{}/receipt?print=1", s.id)
+                            target="_blank"
+                            rel="noopener"
+                            style="display: inline-block; padding: 0.6rem 1.1rem; background: var(--brand-primary); color: white; border-radius: var(--radius-md); text-decoration: none; font-weight: 600;"
+                        >
+                            "Print Receipt"
+                        </a>
+                        <Show when=move || role.get() != "pos">
+                            <button
+                                on:click=move |_| set_void_open.set(true)
+                                style="padding: 0.6rem 1.1rem; background: var(--state-error); color: white; border: none; border-radius: var(--radius-md); font-weight: 600; cursor: pointer;"
+                            >
+                                "Void Transaction"
+                            </button>
+                        </Show>
+                    </div>
+                    <Show when=move || void_open.get()>
+                        <div style="background: var(--bg-surface); border: 1px solid var(--state-error); border-radius: var(--radius-lg); padding: 1rem; margin-bottom: 1rem;">
+                            <h3 style="margin: 0 0 0.5rem;">"Void this transaction"</h3>
+                            <p style="margin: 0 0 0.75rem; color: var(--text-muted);">"Stock will be restored and the transaction will be removed. This cannot be undone."</p>
+                            <input
+                                type="text"
+                                placeholder="Reason for voiding"
+                                style="width: 100%; margin-bottom: 0.75rem;"
+                                prop:value=move || void_reason.get()
+                                on:input=move |ev| set_void_reason.set(event_target_value(&ev))
+                            />
+                            <Show when=move || void_error.get().is_some()>
+                                <div style="color: var(--state-error); margin-bottom: 0.75rem;">{move || void_error.get().unwrap_or_default()}</div>
+                            </Show>
+                            <div style="display: flex; gap: 0.75rem;">
+                                <button
+                                    on:click=move |ev| submit_void.with_value(|handler| handler(ev))
+                                    disabled=move || voiding.get()
+                                    style="padding: 0.6rem 1.1rem; background: var(--state-error); color: white; border: none; border-radius: var(--radius-md); font-weight: 600; cursor: pointer;"
+                                >
+                                    {move || if voiding.get() { "Voiding..." } else { "Confirm Void" }}
+                                </button>
+                                <button
+                                    on:click=move |_| { set_void_open.set(false); set_void_error.set(None); }
+                                    style="padding: 0.6rem 1.1rem; background: var(--bg-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); font-weight: 600; cursor: pointer;"
+                                >
+                                    "Cancel"
+                                </button>
+                            </div>
+                        </div>
+                    </Show>
                     <div style="display: flex; gap: 2rem; flex-wrap: wrap;">
                         // Left Pane: Sale Info
                         <div style="flex: 1; min-width: 300px; background: var(--bg-surface); padding: 1.5rem; border-radius: var(--radius-lg); border: 1px solid var(--border-subtle);">
                             <h2 style="font-size: 1.25rem; font-weight: 600; margin-bottom: 1rem;">"Transaction Info"</h2>
                             <div style="display: grid; gap: 1rem;">
                                 <div><span style="color: var(--text-muted);">"Date:"</span> <span style="font-weight: 500; margin-left: 0.5rem;">{s.date_and_time.format("%Y-%m-%d %H:%M").to_string()}</span></div>
-                                <div><span style="color: var(--text-muted);">"Customer:"</span> <span style="font-weight: 500; margin-left: 0.5rem;">{customer_name.get()}</span></div>
+                                <div><span style="color: var(--text-muted);">"Customer:"</span> <span style="font-weight: 500; margin-left: 0.5rem;">{s.customer_name.clone().unwrap_or_else(|| customer_name.get())}</span></div>
+                                <div><span style="color: var(--text-muted);">"Cashier:"</span> <span style="font-weight: 500; margin-left: 0.5rem;">{s.staff_name.clone().unwrap_or_else(|| "—".to_string())}</span></div>
                                 <div><span style="color: var(--text-muted);">"Channel:"</span> <span style="font-weight: 500; margin-left: 0.5rem;">{s.sales_channel.to_string()}</span></div>
                                 <div><span style="color: var(--text-muted);">"Branch:"</span> <span style="font-weight: 500; margin-left: 0.5rem;">{s.company_branch}</span></div>
                                 <div><span style="color: var(--text-muted);">"Receipt #:"</span> <span style="font-weight: 500; margin-left: 0.5rem;">{s.receipt_number}</span></div>
@@ -247,7 +349,8 @@ pub fn SalesDetailPage() -> impl IntoView {
                             </table>
                         </div>
                     </div>
-                }.into_view(),
+                }.into_view()
+                }
                 None => view! { <div>"Loading..."</div> }.into_view()
             }}
         </div>
@@ -259,7 +362,8 @@ pub fn SalesCreatePage() -> impl IntoView {
     // State
     let (customer_id, set_customer_id) = create_signal(String::new());
     let (channel, set_channel) = create_signal("mobile".to_string());
-    let (branch, set_branch) = create_signal("Main Branch".to_string());
+    let (profile, set_profile) = create_signal(Option::<Staff>::None);
+    let (error, set_error) = create_signal(Option::<String>::None);
     
     // Items List
     // We need a struct to hold temporary item state before creating the final SaleItemInput
@@ -298,6 +402,15 @@ pub fn SalesCreatePage() -> impl IntoView {
             if let Ok(res) = Request::get("/api/customers").header("Authorization", &format!("Bearer {}", token)).send().await {
                 if let Ok(data) = res.json::<Vec<Customer>>().await {
                     set_customers.set(data);
+                }
+            }
+            if let Ok(res) = Request::get("/api/auth/profile")
+                .header("Authorization", &format!("Bearer {}", token))
+                .send()
+                .await
+            {
+                if let Ok(staff) = res.json::<Staff>().await {
+                    set_profile.set(Some(staff));
                 }
             }
          });
@@ -373,8 +486,11 @@ pub fn SalesCreatePage() -> impl IntoView {
             discount: 0, // Global discount not implemented yet
             total_resolved: (total_val * 100.0) as i64,
             sales_channel: if channel.get() == "mobile" { SalesChannel::Mobile } else { SalesChannel::Web },
-            staff_responsible: Uuid::nil(), // TODO: Get from auth context?
-            company_branch: branch.get(),
+            staff_responsible: profile.get().map(|staff| staff.id).unwrap_or_else(Uuid::nil),
+            company_branch: profile
+                .get()
+                .and_then(|staff| staff.location_name)
+                .unwrap_or_default(),
             car_number: "".to_string(),
             receipt_number: Uuid::new_v4().to_string().chars().take(8).collect(),
         };
@@ -391,9 +507,16 @@ pub fn SalesCreatePage() -> impl IntoView {
             if let Ok(r) = res {
                 if r.ok() {
                     _navigate("/sales", Default::default());
+                } else if r.status() == 409 {
+                    set_error.set(Some(
+                        "Not enough stock at your assigned location for one or more items."
+                            .to_string(),
+                    ));
                 } else {
-                    // Show error?
+                    set_error.set(Some(format!("Could not save the transaction (HTTP {}).", r.status())));
                 }
+            } else {
+                set_error.set(Some("Network error while saving the transaction.".to_string()));
             }
         });
     };
@@ -401,9 +524,19 @@ pub fn SalesCreatePage() -> impl IntoView {
     view! {
         <div>
              <div style="margin-bottom: 2rem;">
-                <A href="/sales" attr:style="color: var(--text-muted); text-decoration: none;">"← Back to Sales"</A>
+                <A href="/transactions" attr:style="color: var(--text-muted); text-decoration: none;">"← Back to Transactions"</A>
                 <h1 style="font-size: 2rem; font-weight: 700; color: var(--text-heading); margin-top: 0.5rem;">"New Sales Transaction"</h1>
+                <p style="color: var(--text-muted); margin: 0.35rem 0 0;">
+                    "Stock will be deducted from: "
+                    {move || profile.get().and_then(|staff| staff.location_name).unwrap_or_else(|| "your assigned location (loading)".to_string())}
+                </p>
             </div>
+
+            <Show when=move || error.get().is_some()>
+                <div style="padding: 0.875rem 1rem; margin-bottom: 1rem; background: #fef2f2; border: 1px solid #ef4444; color: #991b1b; border-radius: var(--radius-md); max-width: 800px;">
+                    {move || error.get().unwrap_or_default()}
+                </div>
+            </Show>
 
             <div style="background: var(--bg-surface); padding: 2rem; border-radius: var(--radius-lg); border: 1px solid var(--border-subtle); max-width: 800px;">
                 // Header Info

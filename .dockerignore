@@ -1,0 +1,13 @@
+.git
+.gitignore
+.dockerignore
+.DS_Store
+.env
+.env.local
+target
+fastsales.db
+fastsales.db-*
+uploads
+openapi.json
+mobile
+*.log

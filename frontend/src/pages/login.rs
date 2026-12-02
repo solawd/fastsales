@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::components::button::Button;
 use crate::components::input::Input;
+use shared::models::{Staff, StaffRole};
 
 #[cfg(target_arch = "wasm32")]
 #[derive(Serialize)]
@@ -69,13 +70,25 @@ pub fn LoginPage() -> impl IntoView {
                     return;
                 }
 
+                let mut destination = "/dashboard".to_string();
                 if let Ok(auth_data) = response.json::<AuthResponse>().await {
-                     if let Ok(Some(storage)) = web_sys::window().unwrap().local_storage() {
-                         let _ = storage.set_item("jwt_token", &auth_data.token);
-                     }
+                    if let Ok(Some(storage)) = web_sys::window().unwrap().local_storage() {
+                        let _ = storage.set_item("jwt_token", &auth_data.token);
+                    }
+                    if let Ok(profile) = Request::get("/api/auth/profile")
+                        .header("Authorization", &format!("Bearer {}", auth_data.token))
+                        .send()
+                        .await
+                    {
+                        if let Ok(staff) = profile.json::<Staff>().await {
+                            if staff.role == StaffRole::Pos {
+                                destination = "/pos".to_string();
+                            }
+                        }
+                    }
                 }
-                
-                _navigate("/dashboard", Default::default());
+
+                _navigate(&destination, Default::default());
             });
         }
         #[cfg(not(target_arch = "wasm32"))]

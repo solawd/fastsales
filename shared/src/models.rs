@@ -46,7 +46,7 @@ pub struct ProductDetailsInput {
     pub detail_value: String,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProductType {
     PhysicalGood,
@@ -58,6 +58,15 @@ impl ProductType {
         match self {
             ProductType::PhysicalGood => "physical_good",
             ProductType::Service => "service",
+        }
+    }
+}
+
+impl std::fmt::Display for ProductType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProductType::PhysicalGood => write!(f, "Physical Good"),
+            ProductType::Service => write!(f, "Service"),
         }
     }
 }
@@ -205,6 +214,8 @@ pub struct Sale {
     pub company_branch: String,
     pub car_number: String,
     pub receipt_number: String,
+    pub customer_name: Option<String>,
+    pub staff_name: Option<String>,
 }
 
 impl std::fmt::Display for Sale {
@@ -228,6 +239,47 @@ pub struct SaleInput {
     pub receipt_number: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum StaffRole {
+    Admin,
+    Pos,
+}
+
+impl StaffRole {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            StaffRole::Admin => "admin",
+            StaffRole::Pos => "pos",
+        }
+    }
+
+    pub fn is_admin(&self) -> bool {
+        matches!(self, StaffRole::Admin)
+    }
+}
+
+impl std::fmt::Display for StaffRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StaffRole::Admin => write!(f, "Admin"),
+            StaffRole::Pos => write!(f, "POS"),
+        }
+    }
+}
+
+impl FromStr for StaffRole {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "admin" => Ok(StaffRole::Admin),
+            "pos" => Ok(StaffRole::Pos),
+            _ => Err(()),
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct Staff {
     pub id: Uuid,
@@ -238,6 +290,9 @@ pub struct Staff {
     pub staff_id: String,
     pub username: String,
     pub password_hash: String,
+    pub role: StaffRole,
+    pub location_id: Option<Uuid>,
+    pub location_name: Option<String>,
 }
 
 impl std::fmt::Display for Staff {
@@ -256,6 +311,10 @@ pub struct StaffInput {
     pub staff_id: String,
     pub username: String,
     pub password: Option<String>,
+    #[serde(default)]
+    pub role: Option<StaffRole>,
+    #[serde(default)]
+    pub location_id: Option<Uuid>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Default)]
@@ -288,4 +347,166 @@ pub struct ProductSalesSummary {
     pub product_name: String,
     pub total_quantity: i64,
     pub total_amount_cents: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct StaffSalesSummary {
+    pub staff_id: Uuid,
+    pub staff_name: String,
+    pub total_sales_cents: i64,
+    pub transaction_count: i64,
+}
+
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum LocationType {
+    Shop,
+    Warehouse,
+}
+
+impl LocationType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LocationType::Shop => "shop",
+            LocationType::Warehouse => "warehouse",
+        }
+    }
+}
+
+impl std::fmt::Display for LocationType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LocationType::Shop => write!(f, "Shop"),
+            LocationType::Warehouse => write!(f, "Warehouse"),
+        }
+    }
+}
+
+impl FromStr for LocationType {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "shop" => Ok(LocationType::Shop),
+            "warehouse" => Ok(LocationType::Warehouse),
+            _ => Err(()),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+pub struct Location {
+    pub id: Uuid,
+    pub name: String,
+    pub code: String,
+    pub location_type: LocationType,
+    pub address: String,
+    pub is_active: bool,
+}
+
+impl std::fmt::Display for Location {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.name)
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct LocationInput {
+    pub name: String,
+    pub code: String,
+    pub location_type: LocationType,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default = "default_active")]
+    pub is_active: bool,
+}
+
+fn default_active() -> bool {
+    true
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
+pub struct StockLevel {
+    pub location_id: Uuid,
+    pub location_name: String,
+    pub product_id: Uuid,
+    pub product_name: String,
+    pub product_type: ProductType,
+    pub quantity: i64,
+    pub total_stock: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct StockItemInput {
+    pub product_id: Uuid,
+    pub quantity: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum StockAdjustmentDirection {
+    Increase,
+    Decrease,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct StockAdjustmentInput {
+    pub location_id: Uuid,
+    pub reason: String,
+    pub direction: StockAdjustmentDirection,
+    pub items: Vec<StockItemInput>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct StockTransferInput {
+    pub from_location_id: Uuid,
+    pub to_location_id: Uuid,
+    pub reason: String,
+    pub items: Vec<StockItemInput>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
+pub struct StockMovementItem {
+    pub product_id: Option<Uuid>,
+    pub product_name: String,
+    pub quantity: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
+pub struct StockMovement {
+    pub id: Uuid,
+    pub movement_type: String,
+    pub reason: String,
+    pub performed_by: Option<Uuid>,
+    pub performed_by_name: String,
+    pub from_location_id: Option<Uuid>,
+    pub from_location_name: Option<String>,
+    pub to_location_id: Option<Uuid>,
+    pub to_location_name: Option<String>,
+    pub sale_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub items: Vec<StockMovementItem>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct StockMovementParams {
+    pub location_id: Option<Uuid>,
+    pub product_id: Option<Uuid>,
+    pub movement_type: Option<String>,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub page: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct VoidTransactionInput {
+    pub reason: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
+pub struct BusinessSettings {
+    pub business_name: String,
+    pub receipt_farewell_message: String,
 }

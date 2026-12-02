@@ -1,44 +1,43 @@
 CREATE TABLE IF NOT EXISTS products (
-    id TEXT PRIMARY KEY,
+    id UUID PRIMARY KEY,
     name TEXT NOT NULL,
     description TEXT NOT NULL,
-    price_cents INTEGER NOT NULL,
-    stock INTEGER NOT NULL,
+    price_cents BIGINT NOT NULL,
+    stock BIGINT NOT NULL,
     product_type TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS product_details (
-    id TEXT PRIMARY KEY NOT NULL,
-    product_id TEXT NOT NULL,
+    id UUID PRIMARY KEY NOT NULL,
+    product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
     detail_name TEXT NOT NULL,
-    detail_value TEXT NOT NULL,
-    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+    detail_value TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS customers (
-    id TEXT PRIMARY KEY,
+    id UUID PRIMARY KEY,
     first_name TEXT NOT NULL,
     last_name TEXT NOT NULL,
     middle_name TEXT,
     mobile_number TEXT NOT NULL,
-    date_of_birth TEXT NOT NULL,
+    date_of_birth DATE NOT NULL,
     email TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS sales (
-    id TEXT PRIMARY KEY,
-    product_id TEXT NOT NULL,
-    customer_id TEXT NOT NULL,
-    date_of_sale TEXT NOT NULL,
-    quantity INTEGER NOT NULL,
-    discount INTEGER NOT NULL,
-    total_cents INTEGER NOT NULL,
-    total_resolved INTEGER NOT NULL,
+    id UUID PRIMARY KEY,
+    product_id UUID NOT NULL,
+    customer_id UUID NOT NULL,
+    date_of_sale TIMESTAMPTZ NOT NULL,
+    quantity BIGINT NOT NULL,
+    discount BIGINT NOT NULL,
+    total_cents BIGINT NOT NULL,
+    total_resolved BIGINT NOT NULL,
     note TEXT
 );
 
 CREATE TABLE IF NOT EXISTS staff (
-    id TEXT PRIMARY KEY NOT NULL,
+    id UUID PRIMARY KEY NOT NULL,
     staff_id TEXT UNIQUE NOT NULL,
     first_name TEXT NOT NULL,
     last_name TEXT NOT NULL,
@@ -48,7 +47,7 @@ CREATE TABLE IF NOT EXISTS staff (
     password_hash TEXT NOT NULL
 );
 
-INSERT OR IGNORE INTO staff (
+INSERT INTO staff (
     id,
     staff_id,
     first_name,
@@ -66,4 +65,4 @@ INSERT OR IGNORE INTO staff (
     '',
     'admin',
     '$argon2id$v=19$m=19456,t=2,p=1$oCHxIpzb3utwH9Su3ATNJg$vRV/UtfIN3f6iKEHrgKgQhoJXM5CoTIFXf9wD9uvrSE'
-);
+) ON CONFLICT DO NOTHING;
