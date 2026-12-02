@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AZURE_RESOURCE_GROUP: fastsales-rg
-  AZURE_LOCATION: eastus
+  AZURE_RESOURCE_GROUP: fastsales-prod-rg
+  AZURE_LOCATION: eastus2
   APP_NAME: fastsales
   IMAGE_NAME: fastsales
   PLACEHOLDER_IMAGE: mcr.microsoft.com/azuredocs/containerapps-helloworld:latest
@@ -68,6 +68,7 @@ jobs:
             --template-file infra/main.bicep \
             --parameters \
               appName="$APP_NAME" \
+              location="$AZURE_LOCATION" \
               containerImage="$PLACEHOLDER_IMAGE" \
               dbAdminPassword="$DB_ADMIN_PASSWORD" \
               jwtSecret="$JWT_SECRET" \

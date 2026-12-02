@@ -28,8 +28,8 @@ The workflow uses the `production` GitHub environment and OIDC federation for th
 
 ## Defaults
 
-- Resource group: `fastsales-rg`
-- Region: `eastus`
+- Resource group: `fastsales-prod-rg`
+- Region: `eastus2`
 - Demo seed data enabled
 - Container App scales from 0 to 2 replicas
 - HTTPS-only external ingress on port 3000
