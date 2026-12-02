@@ -120,7 +120,6 @@ resource webApp 'Microsoft.Web/sites@2023-12-01' = {
     siteConfig: {
       linuxFxVersion: 'DOCKER|${containerImage}'
       alwaysOn: true
-      acrUseManagedIdentityCreds: true
       http20Enabled: true
       minTlsVersion: '1.2'
       ftpsState: 'Disabled'
@@ -177,16 +176,6 @@ resource webApp 'Microsoft.Web/sites@2023-12-01' = {
     postgresDatabase
     postgresFirewall
   ]
-}
-
-resource acrPullRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(acr.id, webApp.id, 'acr-pull')
-  scope: acr
-  properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
-    principalId: webApp.identity.principalId
-    principalType: 'ServicePrincipal'
-  }
 }
 
 output backendUrl string = 'https://${webApp.properties.defaultHostName}'
