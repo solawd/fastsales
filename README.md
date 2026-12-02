@@ -326,6 +326,27 @@ SEED_DATA=false docker compose up -d --build
 
 When running outside Compose, set the same environment variable before starting the backend. The migration reads it through the PostgreSQL `fastsales.seed_data` setting. Changing `SEED_DATA` after the seed migration has already run does not remove existing data.
 
+## Deploy to Azure
+
+GitHub Actions deploys the backend, web UI, PostgreSQL, and supporting Azure resources through [.github/workflows/deploy-azure.yml](.github/workflows/deploy-azure.yml). The workflow:
+
+1. Signs in to Azure using GitHub OIDC.
+2. Deploys [infra/main.bicep](infra/main.bicep).
+3. Builds and pushes the Docker image to Azure Container Registry.
+4. Updates the Azure Container App and waits for the backend health endpoint.
+5. Builds the Android APK with `API_BASE_URL` set to the deployed Azure backend URL.
+6. Uploads the APK as the `fastsales-android-apk` workflow artifact.
+
+Required repository secrets:
+
+- `AZURE_CLIENT_ID`
+- `AZURE_TENANT_ID`
+- `AZURE_SUBSCRIPTION_ID`
+- `AZURE_DB_ADMIN_PASSWORD`
+- `AZURE_JWT_SECRET`
+
+See [infra/README.md](infra/README.md) for resource details and the OIDC setup. The workflow uses the `production` environment and runs on pushes to `main` or by manual dispatch.
+
 ## Authentication
 
 The migration seeds one default staff account:

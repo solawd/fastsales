@@ -1,0 +1,144 @@
+name: Deploy to Azure
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: fastsales-azure-production
+  cancel-in-progress: false
+
+env:
+  AZURE_RESOURCE_GROUP: fastsales-rg
+  AZURE_LOCATION: eastus
+  APP_NAME: fastsales
+  IMAGE_NAME: fastsales
+  PLACEHOLDER_IMAGE: mcr.microsoft.com/azuredocs/containerapps-helloworld:latest
+
+jobs:
+  deploy:
+    name: Deploy backend and build Android app
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Sign in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Register Azure resource providers
+        run: |
+          for namespace in \
+            Microsoft.App \
+            Microsoft.ContainerRegistry \
+            Microsoft.DBforPostgreSQL \
+            Microsoft.OperationalInsights \
+            Microsoft.Storage
+          do
+            az provider register --namespace "$namespace" --wait
+          done
+
+      - name: Create resource group
+        run: |
+          az group create \
+            --name "$AZURE_RESOURCE_GROUP" \
+            --location "$AZURE_LOCATION" \
+            --tags application=fastsales environment=production \
+            --only-show-errors
+
+      - name: Deploy infrastructure
+        env:
+          DB_ADMIN_PASSWORD: ${{ secrets.AZURE_DB_ADMIN_PASSWORD }}
+          JWT_SECRET: ${{ secrets.AZURE_JWT_SECRET }}
+        run: |
+          az deployment group create \
+            --name "fastsales-${GITHUB_RUN_NUMBER}" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --template-file infra/main.bicep \
+            --parameters \
+              appName="$APP_NAME" \
+              containerImage="$PLACEHOLDER_IMAGE" \
+              dbAdminPassword="$DB_ADMIN_PASSWORD" \
+              jwtSecret="$JWT_SECRET" \
+              passwordPepper="" \
+              seedData=true \
+            --query 'properties.outputs' \
+            --output json \
+            --only-show-errors > infra-outputs.json
+
+          echo "ACR_NAME=$(jq -r '.acrName.value' infra-outputs.json)" >> "$GITHUB_ENV"
+          echo "ACR_LOGIN_SERVER=$(jq -r '.acrLoginServer.value' infra-outputs.json)" >> "$GITHUB_ENV"
+          echo "CONTAINER_APP_NAME=$(jq -r '.containerAppName.value' infra-outputs.json)" >> "$GITHUB_ENV"
+          echo "BACKEND_URL=$(jq -r '.backendUrl.value' infra-outputs.json)" >> "$GITHUB_ENV"
+          cat infra-outputs.json
+
+      - name: Build and push backend image
+        run: |
+          az acr login --name "$ACR_NAME"
+          IMAGE="$ACR_LOGIN_SERVER/$IMAGE_NAME:${GITHUB_SHA::12}"
+          docker build --pull -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Deploy backend image
+        run: |
+          az containerapp update \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$CONTAINER_APP_NAME" \
+            --image "$IMAGE" \
+            --only-show-errors
+
+      - name: Wait for deployed backend
+        run: |
+          for attempt in $(seq 1 36); do
+            if curl --fail --silent --show-error --max-time 10 \
+              "$BACKEND_URL/api-doc/openapi.json" >/dev/null; then
+              echo "Backend is responding at $BACKEND_URL"
+              exit 0
+            fi
+            echo "Waiting for $BACKEND_URL (attempt $attempt/36)..."
+            sleep 10
+          done
+          echo "Backend did not become healthy in time."
+          exit 1
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Android APK against Azure backend
+        working-directory: mobile
+        run: |
+          flutter pub get
+          flutter build apk --release --dart-define=API_BASE_URL="$BACKEND_URL"
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: fastsales-android-apk
+          path: mobile/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+      - name: Write deployment summary
+        run: |
+          {
+            echo "## FastSales Azure deployment"
+            echo
+            echo "- Backend: $BACKEND_URL"
+            echo "- Container image: $IMAGE"
+            echo "- Android APK: \`fastsales-android-apk\` artifact"
+            echo "- Mobile API base URL: $BACKEND_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
