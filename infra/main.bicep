@@ -199,24 +199,28 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
           passwordSecretRef: 'acr-password'
         }
       ]
-      secrets: [
-        {
-          name: 'acr-password'
-          value: acr.listCredentials().passwords[0].value
-        }
-        {
-          name: 'database-url'
-          value: databaseUrl
-        }
-        {
-          name: 'jwt-secret'
-          value: jwtSecret
-        }
-        {
-          name: 'password-pepper'
-          value: passwordPepper
-        }
-      ]
+      secrets: concat(
+        [
+          {
+            name: 'acr-password'
+            value: acr.listCredentials().passwords[0].value
+          }
+          {
+            name: 'database-url'
+            value: databaseUrl
+          }
+          {
+            name: 'jwt-secret'
+            value: jwtSecret
+          }
+        ],
+        empty(passwordPepper) ? [] : [
+          {
+            name: 'password-pepper'
+            value: passwordPepper
+          }
+        ]
+      )
     }
     template: {
       containers: [
@@ -227,40 +231,44 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json('0.5')
             memory: '1Gi'
           }
-          env: [
-            {
-              name: 'DATABASE_URL'
-              secretRef: 'database-url'
-            }
-            {
-              name: 'JWT_SECRET'
-              secretRef: 'jwt-secret'
-            }
-            {
-              name: 'PASSWORD_PEPPER'
-              secretRef: 'password-pepper'
-            }
-            {
-              name: 'SEED_DATA'
-              value: string(seedData)
-            }
-            {
-              name: 'FASTSALES_HOST'
-              value: '0.0.0.0'
-            }
-            {
-              name: 'FASTSALES_PORT'
-              value: '3000'
-            }
-            {
-              name: 'CURRENCY_SYMBOL'
-              value: 'GHS'
-            }
-            {
-              name: 'LEPTOS_ENV'
-              value: 'PROD'
-            }
-          ]
+          env: concat(
+            [
+              {
+                name: 'DATABASE_URL'
+                secretRef: 'database-url'
+              }
+              {
+                name: 'JWT_SECRET'
+                secretRef: 'jwt-secret'
+              }
+              {
+                name: 'SEED_DATA'
+                value: string(seedData)
+              }
+              {
+                name: 'FASTSALES_HOST'
+                value: '0.0.0.0'
+              }
+              {
+                name: 'FASTSALES_PORT'
+                value: '3000'
+              }
+              {
+                name: 'CURRENCY_SYMBOL'
+                value: 'GHS'
+              }
+              {
+                name: 'LEPTOS_ENV'
+                value: 'PROD'
+              }
+            ],
+            empty(passwordPepper) ? [] : [
+              {
+                name: 'PASSWORD_PEPPER'
+                secretRef: 'password-pepper'
+              }
+            ]
+          )
           volumeMounts: [
             {
               volumeName: 'uploads'
