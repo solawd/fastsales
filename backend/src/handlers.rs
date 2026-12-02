@@ -2236,7 +2236,10 @@ fn verify_password(password: &str, pepper: &str, stored: &str) -> Result<bool, S
         (status = 400, description = "Bad Request")
     )
 )]
-pub async fn upload_file(mut multipart: axum::extract::Multipart) -> Result<Json<UploadResponse>, StatusCode> {
+pub async fn upload_file(
+    State(state): State<AppState>,
+    mut multipart: axum::extract::Multipart,
+) -> Result<Json<UploadResponse>, StatusCode> {
     while let Some(field) = multipart.next_field().await.map_err(|_| StatusCode::BAD_REQUEST)? {
         let file_name = field.file_name().unwrap_or("file").to_string();
         
@@ -2244,7 +2247,7 @@ pub async fn upload_file(mut multipart: axum::extract::Multipart) -> Result<Json
              let data = field.bytes().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
              
              let new_filename = format!("{}.{}", Uuid::new_v4(), ext);
-             let upload_dir = "uploads";
+             let upload_dir = &state.uploads_dir;
              tokio::fs::create_dir_all(upload_dir).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
              
              let filepath = std::path::Path::new(upload_dir).join(&new_filename);

@@ -27,23 +27,12 @@ param passwordPepper string = ''
 @description('Populate demo data on the first migration.')
 param seedData bool = true
 
-@minValue(0)
-@maxValue(10)
-param minReplicas int = 0
-
-@minValue(1)
-@maxValue(10)
-param maxReplicas int = 2
-
 var suffix = uniqueString(resourceGroup().id)
 var acrName = toLower('${appName}acr${suffix}')
 var postgresName = toLower('${appName}-pg-${suffix}')
-var storageName = toLower(take('${appName}${suffix}', 24))
-var logAnalyticsName = '${appName}-logs'
-var environmentName = '${appName}-env'
-var containerAppName = '${appName}-app'
+var planName = '${appName}-plan'
+var webAppName = toLower('${appName}-${suffix}')
 var databaseName = 'fastsales'
-var uploadShareName = 'uploads'
 
 resource acr 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
   name: acrName
@@ -53,17 +42,6 @@ resource acr 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
   }
   properties: {
     adminUserEnabled: true
-  }
-}
-
-resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
-  name: logAnalyticsName
-  location: location
-  properties: {
-    sku: {
-      name: 'PerGB2018'
-    }
-    retentionInDays: 30
   }
 }
 
@@ -114,172 +92,85 @@ resource postgresFirewall 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRul
   }
 }
 
-resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
-  name: storageName
+resource appServicePlan 'Microsoft.Web/serverfarms@2023-12-01' = {
+  name: planName
   location: location
+  kind: 'linux'
   sku: {
-    name: 'Standard_LRS'
+    name: 'B1'
+    tier: 'Basic'
+    capacity: 1
   }
-  kind: 'StorageV2'
   properties: {
-    minimumTlsVersion: 'TLS1_2'
-    allowBlobPublicAccess: false
-    supportsHttpsTrafficOnly: true
-  }
-}
-
-resource fileService 'Microsoft.Storage/storageAccounts/fileServices@2023-05-01' = {
-  parent: storage
-  name: 'default'
-}
-
-resource uploadShare 'Microsoft.Storage/storageAccounts/fileServices/shares@2023-05-01' = {
-  parent: fileService
-  name: uploadShareName
-  properties: {
-    accessTier: 'TransactionOptimized'
-  }
-}
-
-resource containerEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' = {
-  name: environmentName
-  location: location
-  properties: {
-    appLogsConfiguration: {
-      destination: 'log-analytics'
-      logAnalyticsConfiguration: {
-        customerId: logAnalytics.properties.customerId
-        sharedKey: logAnalytics.listKeys().primarySharedKey
-      }
-    }
-  }
-}
-
-resource uploadEnvironmentStorage 'Microsoft.App/managedEnvironments/storages@2024-03-01' = {
-  parent: containerEnvironment
-  name: uploadShareName
-  properties: {
-    azureFile: {
-      accountName: storage.name
-      shareName: uploadShare.name
-      accessMode: 'ReadWrite'
-      accountKey: storage.listKeys().keys[0].value
-    }
+    reserved: true
   }
 }
 
 var databaseUrl = 'postgres://${dbAdminLogin}:${uriComponent(dbAdminPassword)}@${postgres.properties.fullyQualifiedDomainName}:5432/${databaseName}?sslmode=require'
 
-resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
-  name: containerAppName
+resource webApp 'Microsoft.Web/sites@2023-12-01' = {
+  name: webAppName
   location: location
   identity: {
     type: 'SystemAssigned'
   }
   properties: {
-    managedEnvironmentId: containerEnvironment.id
-    configuration: {
-      activeRevisionsMode: 'Single'
-      ingress: {
-        external: true
-        targetPort: 3000
-        transport: 'auto'
-        allowInsecure: false
-        traffic: [
-          {
-            latestRevision: true
-            weight: 100
-          }
-        ]
-      }
-      registries: [
+    serverFarmId: appServicePlan.id
+    httpsOnly: true
+    siteConfig: {
+      linuxFxVersion: 'DOCKER|${containerImage}'
+      alwaysOn: true
+      acrUseManagedIdentityCreds: true
+      http20Enabled: true
+      minTlsVersion: '1.2'
+      ftpsState: 'Disabled'
+      healthCheckPath: '/api-doc/openapi.json'
+      appSettings: [
         {
-          server: acr.properties.loginServer
-          username: acr.listCredentials().username
-          passwordSecretRef: 'acr-password'
-        }
-      ]
-      secrets: [
-        {
-          name: 'acr-password'
-          value: acr.listCredentials().passwords[0].value
-        }
-        {
-          name: 'database-url'
+          name: 'DATABASE_URL'
           value: databaseUrl
         }
         {
-          name: 'jwt-secret'
+          name: 'JWT_SECRET'
           value: jwtSecret
         }
         {
-          name: 'password-pepper'
+          name: 'PASSWORD_PEPPER'
           value: passwordPepper
         }
-      ]
-    }
-    template: {
-      containers: [
         {
-          name: 'app'
-          image: containerImage
-          resources: {
-            cpu: json('0.5')
-            memory: '1Gi'
-          }
-          env: [
-            {
-              name: 'DATABASE_URL'
-              secretRef: 'database-url'
-            }
-            {
-              name: 'JWT_SECRET'
-              secretRef: 'jwt-secret'
-            }
-            {
-              name: 'PASSWORD_PEPPER'
-              secretRef: 'password-pepper'
-            }
-            {
-              name: 'SEED_DATA'
-              value: string(seedData)
-            }
-            {
-              name: 'FASTSALES_HOST'
-              value: '0.0.0.0'
-            }
-            {
-              name: 'FASTSALES_PORT'
-              value: '3000'
-            }
-            {
-              name: 'CURRENCY_SYMBOL'
-              value: 'GHS'
-            }
-            {
-              name: 'LEPTOS_ENV'
-              value: 'PROD'
-            }
-          ]
-          volumeMounts: [
-            {
-              volumeName: 'uploads'
-              mountPath: '/app/uploads'
-            }
-          ]
+          name: 'SEED_DATA'
+          value: string(seedData)
+        }
+        {
+          name: 'FASTSALES_HOST'
+          value: '0.0.0.0'
+        }
+        {
+          name: 'FASTSALES_PORT'
+          value: '3000'
+        }
+        {
+          name: 'WEBSITES_PORT'
+          value: '3000'
+        }
+        {
+          name: 'WEBSITES_ENABLE_APP_SERVICE_STORAGE'
+          value: 'true'
+        }
+        {
+          name: 'UPLOADS_DIR'
+          value: '/home/uploads'
+        }
+        {
+          name: 'CURRENCY_SYMBOL'
+          value: 'GHS'
+        }
+        {
+          name: 'LEPTOS_ENV'
+          value: 'PROD'
         }
       ]
-      volumes: [
-        {
-          name: 'uploads'
-          storageType: 'AzureFile'
-          storageName: uploadEnvironmentStorage.name
-        }
-      ]
-      scale: {
-        minReplicas: minReplicas
-        maxReplicas: maxReplicas
-      }
     }
   }
   dependsOn: [
@@ -288,8 +179,18 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
   ]
 }
 
-output backendUrl string = 'https://${containerApp.properties.configuration.ingress.fqdn}'
+resource acrPullRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(acr.id, webApp.id, 'acr-pull')
+  scope: acr
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
+    principalId: webApp.identity.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+output backendUrl string = 'https://${webApp.properties.defaultHostName}'
 output acrLoginServer string = acr.properties.loginServer
 output acrName string = acr.name
-output containerAppName string = containerApp.name
+output webAppName string = webApp.name
 output resourceGroupName string = resourceGroup().name

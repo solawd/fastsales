@@ -145,6 +145,7 @@ pub struct AppState {
     pub jwt_secret: String,
     pub password_pepper: String,
     pub leptos_options: LeptosOptions,
+    pub uploads_dir: String,
 }
 
 impl FromRef<AppState> for LeptosOptions {
@@ -200,11 +201,13 @@ async fn main() {
         .await
         .expect("database migrations failed");
 
+    let uploads_dir = env::var("UPLOADS_DIR").unwrap_or_else(|_| "uploads".to_string());
     let state = AppState {
         db: pool,
         jwt_secret: env::var("JWT_SECRET").unwrap_or_else(|_| "dev-secret".to_string()),
         password_pepper: env::var("PASSWORD_PEPPER").unwrap_or_default(),
         leptos_options: leptos_options.clone(),
+        uploads_dir: uploads_dir.clone(),
     };
 
     // Routes available to every authenticated staff member. The POS portal
@@ -284,7 +287,7 @@ async fn main() {
                 .url("/api-doc/openapi.json", ApiDoc::openapi()),
         )
         .nest("/api", api)
-        .nest_service("/uploads", ServeDir::new("uploads"))
+        .nest_service("/uploads", ServeDir::new(&uploads_dir))
         .leptos_routes(&state, leptos_routes, frontend::App)
         .fallback_service(ServeDir::new(leptos_options.site_root.clone()))
         // Allows the Flutter web build to call the API from its dev-server origin.

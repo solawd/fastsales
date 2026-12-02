@@ -80,7 +80,7 @@ jobs:
 
           echo "ACR_NAME=$(jq -r '.acrName.value' infra-outputs.json)" >> "$GITHUB_ENV"
           echo "ACR_LOGIN_SERVER=$(jq -r '.acrLoginServer.value' infra-outputs.json)" >> "$GITHUB_ENV"
-          echo "CONTAINER_APP_NAME=$(jq -r '.containerAppName.value' infra-outputs.json)" >> "$GITHUB_ENV"
+          echo "WEB_APP_NAME=$(jq -r '.webAppName.value' infra-outputs.json)" >> "$GITHUB_ENV"
           echo "BACKEND_URL=$(jq -r '.backendUrl.value' infra-outputs.json)" >> "$GITHUB_ENV"
           cat infra-outputs.json
 
@@ -91,13 +91,22 @@ jobs:
           docker build --pull -t "$IMAGE" .
           docker push "$IMAGE"
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          echo "ACR_USERNAME=$(az acr credential show --name "$ACR_NAME" --query username -o tsv)" >> "$GITHUB_ENV"
+          echo "ACR_PASSWORD=$(az acr credential show --name "$ACR_NAME" --query 'passwords[0].value' -o tsv)" >> "$GITHUB_ENV"
 
       - name: Deploy backend image
         run: |
-          az containerapp update \
+          az webapp config container set \
             --resource-group "$AZURE_RESOURCE_GROUP" \
-            --name "$CONTAINER_APP_NAME" \
-            --image "$IMAGE" \
+            --name "$WEB_APP_NAME" \
+            --docker-custom-image-name "$IMAGE" \
+            --docker-registry-server-url "https://$ACR_LOGIN_SERVER" \
+            --docker-registry-server-user "$ACR_USERNAME" \
+            --docker-registry-server-password "$ACR_PASSWORD" \
+            --only-show-errors
+          az webapp restart \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$WEB_APP_NAME" \
             --only-show-errors
 
       - name: Wait for deployed backend
