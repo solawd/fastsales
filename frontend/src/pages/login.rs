@@ -34,6 +34,39 @@ pub fn LoginPage() -> impl IntoView {
     #[allow(unused_variables)]
     let _navigate = use_navigate();
 
+    #[cfg(target_arch = "wasm32")]
+    {
+        let navigate = _navigate.clone();
+        create_effect(move |_| {
+            let navigate = navigate.clone();
+            spawn_local(async move {
+                let token = window()
+                    .local_storage()
+                    .ok()
+                    .flatten()
+                    .and_then(|storage| storage.get_item("jwt_token").ok().flatten())
+                    .unwrap_or_default();
+                if token.is_empty() {
+                    return;
+                }
+                if let Ok(response) = Request::get("/api/auth/profile")
+                    .header("Authorization", &format!("Bearer {}", token))
+                    .send()
+                    .await
+                {
+                    if let Ok(staff) = response.json::<Staff>().await {
+                        let destination = if staff.role == StaffRole::Pos {
+                            "/pos"
+                        } else {
+                            "/dashboard"
+                        };
+                        navigate(destination, Default::default());
+                    }
+                }
+            });
+        });
+    }
+
     let on_submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let username = username.get_untracked();
