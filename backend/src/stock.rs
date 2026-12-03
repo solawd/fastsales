@@ -35,6 +35,7 @@ pub struct StockRow {
     pub product_id: Uuid,
     pub product_name: String,
     pub quantity: i64,
+    pub value_cents: i64,
 }
 
 pub fn require_admin(claims: &Claims) -> Result<(), StatusCode> {
@@ -191,7 +192,7 @@ pub async fn lock_levels(
     }
     ensure_stock_rows(tx, location_id, product_ids).await?;
     let rows = sqlx::query(
-        "SELECT sl.product_id, p.name, sl.quantity \
+        "SELECT sl.product_id, p.name, sl.quantity, sl.value_cents \
          FROM stock_levels sl \
          JOIN products p ON p.id = sl.product_id \
          WHERE sl.location_id = $1 AND sl.product_id = ANY($2) \
@@ -211,6 +212,7 @@ pub async fn lock_levels(
             product_id: row.get("product_id"),
             product_name: row.get("name"),
             quantity: row.get("quantity"),
+            value_cents: row.get("value_cents"),
         })
         .collect())
 }
@@ -239,49 +241,98 @@ pub async fn physical_product_ids(
     Ok(physical)
 }
 
-/// Adjusts stock after the rows have been locked in a deterministic order.
-pub async fn apply_delta(
+/// Removes quantity from an already-locked row and returns the cost of what left.
+///
+/// Value leaves at the moving weighted average held by the location. When the last
+/// unit leaves, the entire remaining value is flushed so nothing is stranded.
+pub async fn take_stock(
     tx: &mut Transaction<'_, Postgres>,
-    location_id: Uuid,
-    product_id: Uuid,
-    delta: i64,
-) -> Result<(), StatusCode> {
+    row: &StockRow,
+    quantity: i64,
+) -> Result<i64, StatusCode> {
+    if quantity <= 0 || row.quantity < quantity {
+        return Err(StatusCode::CONFLICT);
+    }
+    let value_out = if quantity == row.quantity {
+        row.value_cents
+    } else {
+        let numerator = row.value_cents as i128 * quantity as i128 + row.quantity as i128 / 2;
+        (numerator / row.quantity as i128) as i64
+    };
     let result = sqlx::query(
-        "UPDATE stock_levels SET quantity = quantity + $1 \
-         WHERE location_id = $2 AND product_id = $3 AND quantity + $1 >= 0",
+        "UPDATE stock_levels SET quantity = quantity - $1, value_cents = $2 \
+         WHERE location_id = $3 AND product_id = $4 AND quantity >= $1",
     )
-    .bind(delta)
-    .bind(location_id)
-    .bind(product_id)
+    .bind(quantity)
+    .bind(row.value_cents - value_out)
+    .bind(row.location_id)
+    .bind(row.product_id)
     .execute(&mut **tx)
     .await
     .map_err(map_db_err)?;
     if result.rows_affected() == 0 {
         return Err(StatusCode::CONFLICT);
     }
-    Ok(())
+    Ok(value_out)
 }
 
-pub async fn add_stock(
+/// Adds quantity at an explicit inventory value.
+pub async fn add_stock_value(
     tx: &mut Transaction<'_, Postgres>,
     location_id: Uuid,
     product_id: Uuid,
     quantity: i64,
+    value_cents: i64,
 ) -> Result<(), StatusCode> {
     sqlx::query(
-        "INSERT INTO stock_levels (location_id, product_id, quantity) VALUES ($1, $2, $3) \
+        "INSERT INTO stock_levels (location_id, product_id, quantity, value_cents) \
+         VALUES ($1, $2, $3, $4) \
          ON CONFLICT (location_id, product_id) \
-         DO UPDATE SET quantity = stock_levels.quantity + EXCLUDED.quantity",
+         DO UPDATE SET quantity = stock_levels.quantity + EXCLUDED.quantity, \
+                       value_cents = stock_levels.value_cents + EXCLUDED.value_cents",
     )
     .bind(location_id)
     .bind(product_id)
     .bind(quantity)
+    .bind(value_cents)
     .execute(&mut **tx)
     .await
     .map_err(map_db_err)?;
     Ok(())
 }
 
+/// Adds quantity valued at `unit_cost_cents` per unit.
+pub async fn add_stock(
+    tx: &mut Transaction<'_, Postgres>,
+    location_id: Uuid,
+    product_id: Uuid,
+    quantity: i64,
+    unit_cost_cents: i64,
+) -> Result<(), StatusCode> {
+    add_stock_value(
+        tx,
+        location_id,
+        product_id,
+        quantity,
+        quantity * unit_cost_cents.max(0),
+    )
+    .await
+}
+
+/// Current standard cost of a product, used when stock enters without an explicit cost.
+pub async fn product_unit_cost(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+) -> Result<i64, StatusCode> {
+    let row = sqlx::query("SELECT cost_cents FROM products WHERE id = $1")
+        .bind(product_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map_db_err)?;
+    Ok(row.map(|r| r.get::<i64, _>("cost_cents")).unwrap_or(0))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn record_movement(
     tx: &mut Transaction<'_, Postgres>,
     movement_type: &str,
@@ -290,7 +341,7 @@ pub async fn record_movement(
     from_location_id: Option<Uuid>,
     to_location_id: Option<Uuid>,
     sale_id: Option<Uuid>,
-    items: &[(Uuid, String, i64)],
+    items: &[(Uuid, String, i64, i64)],
 ) -> Result<Uuid, StatusCode> {
     if reason.trim().is_empty() || items.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
@@ -313,16 +364,24 @@ pub async fn record_movement(
     .await
     .map_err(map_db_err)?;
 
-    for (product_id, product_name, quantity) in items {
+    for (product_id, product_name, quantity, total_cost_cents) in items {
+        let unit_cost_cents = if *quantity > 0 {
+            (total_cost_cents + quantity / 2) / quantity
+        } else {
+            0
+        };
         sqlx::query(
-            "INSERT INTO stock_movement_items (id, movement_id, product_id, product_name, quantity) \
-             VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO stock_movement_items \
+             (id, movement_id, product_id, product_name, quantity, unit_cost_cents, total_cost_cents) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(Uuid::new_v4())
         .bind(movement_id)
         .bind(*product_id)
         .bind(product_name)
         .bind(*quantity)
+        .bind(unit_cost_cents)
+        .bind(*total_cost_cents)
         .execute(&mut **tx)
         .await
         .map_err(map_db_err)?;
@@ -655,47 +714,47 @@ pub async fn create_adjustment(
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
     validate_physical_products(&mut tx, &product_ids).await?;
     let rows = lock_levels(&mut tx, input.location_id, &product_ids).await?;
-    let available: HashMap<Uuid, i64> = rows
-        .iter()
-        .map(|row| (row.product_id, row.quantity))
+    let locked: HashMap<Uuid, StockRow> = rows
+        .into_iter()
+        .map(|row| (row.product_id, row))
         .collect();
 
     let increase = input.direction == StockAdjustmentDirection::Increase;
     if !increase {
         for (product_id, quantity) in &items {
-            if available.get(product_id).copied().unwrap_or(0) < *quantity {
+            let available = locked.get(product_id).map(|row| row.quantity).unwrap_or(0);
+            if available < *quantity {
                 return Err(StatusCode::CONFLICT);
             }
         }
     }
 
-    let names: HashMap<Uuid, String> = rows
-        .iter()
-        .map(|row| (row.product_id, row.product_name.clone()))
-        .collect();
+    let mut movement_items: Vec<(Uuid, String, i64, i64)> = Vec::with_capacity(items.len());
     for (product_id, quantity) in &items {
-        apply_delta(
-            &mut tx,
-            input.location_id,
-            *product_id,
-            if increase { *quantity } else { -*quantity },
-        )
-        .await?;
+        let row = locked.get(product_id).ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        let value = if increase {
+            let unit_cost = input
+                .items
+                .iter()
+                .find(|item| item.product_id == *product_id)
+                .and_then(|item| item.unit_cost_cents)
+                .unwrap_or_else(|| {
+                    row.value_cents
+                        .checked_div(row.quantity.max(1))
+                        .unwrap_or(0)
+                });
+            let unit_cost = if unit_cost > 0 {
+                unit_cost
+            } else {
+                product_unit_cost(&mut tx, *product_id).await?
+            };
+            add_stock(&mut tx, input.location_id, *product_id, *quantity, unit_cost).await?;
+            *quantity * unit_cost
+        } else {
+            take_stock(&mut tx, row, *quantity).await?
+        };
+        movement_items.push((*product_id, row.product_name.clone(), *quantity, value));
     }
-
-    let movement_items: Vec<(Uuid, String, i64)> = items
-        .iter()
-        .map(|(product_id, quantity)| {
-            (
-                *product_id,
-                names
-                    .get(product_id)
-                    .cloned()
-                    .unwrap_or_else(|| product_id.to_string()),
-                *quantity,
-            )
-        })
-        .collect();
     let movement_id = record_movement(
         &mut tx,
         if increase { "adjust_increase" } else { "adjust_decrease" },
@@ -707,6 +766,43 @@ pub async fn create_adjustment(
         &movement_items,
     )
     .await?;
+
+    // Adjustments are the only manual inventory write-off, so they must hit the ledger.
+    let value_delta: i64 = movement_items
+        .iter()
+        .map(|(_, _, _, value)| if increase { *value } else { -*value })
+        .sum();
+    let settings = crate::accounting::load_settings(&state.db)
+        .await
+        .map_err(|(status, _)| status)?;
+    if settings.posting_enabled && value_delta != 0 {
+        let entry_date =
+            crate::accounting::business_date(&mut tx, Utc::now(), &settings.timezone)
+                .await
+                .map_err(|(status, _)| status)?;
+        let lines = crate::accounting::adjustment_lines(
+            value_delta,
+            Some(input.location_id),
+            input.reason.trim(),
+        );
+        crate::accounting::post_entry(
+            &mut tx,
+            entry_date,
+            crate::accounting::PostingSource::StockAdjustment,
+            movement_id,
+            "original",
+            None,
+            &format!("Stock adjustment: {}", input.reason.trim()),
+            Some(actor.staff_id),
+            &lines,
+        )
+        .await
+        .map_err(|(status, message)| {
+            eprintln!("stock adjustment posting: {message}");
+            status
+        })?;
+    }
+
     tx.commit().await.map_err(map_db_err)?;
 
     Ok((
@@ -758,40 +854,39 @@ pub async fn create_transfer(
     rows.extend(lock_levels(&mut tx, second, &product_ids).await?);
 
     let mut names: HashMap<Uuid, String> = HashMap::new();
-    let mut source: HashMap<Uuid, i64> = HashMap::new();
-    for row in &rows {
+    let mut source: HashMap<Uuid, StockRow> = HashMap::new();
+    for row in rows {
         names
             .entry(row.product_id)
             .or_insert_with(|| row.product_name.clone());
         if row.location_id == input.from_location_id {
-            source.insert(row.product_id, row.quantity);
+            source.insert(row.product_id, row);
         }
     }
 
     for (product_id, quantity) in &items {
-        if source.get(product_id).copied().unwrap_or(0) < *quantity {
+        let available = source.get(product_id).map(|row| row.quantity).unwrap_or(0);
+        if available < *quantity {
             return Err(StatusCode::CONFLICT);
         }
     }
 
+    let mut movement_items: Vec<(Uuid, String, i64, i64)> = Vec::with_capacity(items.len());
     for (product_id, quantity) in &items {
-        apply_delta(&mut tx, input.from_location_id, *product_id, -*quantity).await?;
-        add_stock(&mut tx, input.to_location_id, *product_id, *quantity).await?;
+        let row = source.get(product_id).ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        let value = take_stock(&mut tx, row, *quantity).await?;
+        add_stock_value(&mut tx, input.to_location_id, *product_id, *quantity, value).await?;
+        movement_items.push((
+            *product_id,
+            names
+                .get(product_id)
+                .cloned()
+                .unwrap_or_else(|| product_id.to_string()),
+            *quantity,
+            value,
+        ));
     }
 
-    let movement_items: Vec<(Uuid, String, i64)> = items
-        .iter()
-        .map(|(product_id, quantity)| {
-            (
-                *product_id,
-                names
-                    .get(product_id)
-                    .cloned()
-                    .unwrap_or_else(|| product_id.to_string()),
-                *quantity,
-            )
-        })
-        .collect();
     let movement_id = record_movement(
         &mut tx,
         "transfer",
@@ -811,6 +906,12 @@ pub async fn create_transfer(
     ))
 }
 
+pub struct SaleStockResult {
+    pub total_cost_cents: i64,
+    /// product_id -> (quantity removed, cost of those units)
+    pub line_costs: HashMap<Uuid, (i64, i64)>,
+}
+
 pub async fn apply_sale_stock(
     tx: &mut Transaction<'_, Postgres>,
     location_id: Uuid,
@@ -818,7 +919,7 @@ pub async fn apply_sale_stock(
     receipt: &str,
     sale_id: Option<Uuid>,
     items: &[(Uuid, i64)],
-) -> Result<(), StatusCode> {
+) -> Result<SaleStockResult, StatusCode> {
     if items.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -833,35 +934,29 @@ pub async fn apply_sale_stock(
     product_ids.sort();
     let physical = physical_product_ids(tx, &product_ids).await?;
     let rows = lock_levels(tx, location_id, &physical).await?;
-    let mut names: HashMap<Uuid, String> = HashMap::new();
-    let mut available: HashMap<Uuid, i64> = HashMap::new();
-    for row in &rows {
-        names.insert(row.product_id, row.product_name.clone());
-        available.insert(row.product_id, row.quantity);
+    let mut locked: HashMap<Uuid, StockRow> = HashMap::new();
+    for row in rows {
+        locked.insert(row.product_id, row);
     }
     for product_id in &physical {
         let required = aggregated.get(product_id).copied().unwrap_or(0);
-        if available.get(product_id).copied().unwrap_or(0) < required {
+        let available = locked.get(product_id).map(|row| row.quantity).unwrap_or(0);
+        if available < required {
             return Err(StatusCode::CONFLICT);
         }
     }
+
+    let mut movement_items: Vec<(Uuid, String, i64, i64)> = Vec::new();
+    let mut line_costs: HashMap<Uuid, (i64, i64)> = HashMap::new();
+    let mut total_cost_cents = 0i64;
     for product_id in &physical {
         let quantity = aggregated.get(product_id).copied().unwrap_or(0);
-        apply_delta(tx, location_id, *product_id, -quantity).await?;
+        let row = locked.get(product_id).ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        let value = take_stock(tx, row, quantity).await?;
+        total_cost_cents += value;
+        line_costs.insert(*product_id, (quantity, value));
+        movement_items.push((*product_id, row.product_name.clone(), quantity, value));
     }
-    let movement_items: Vec<(Uuid, String, i64)> = physical
-        .iter()
-        .map(|product_id| {
-            (
-                *product_id,
-                names
-                    .get(product_id)
-                    .cloned()
-                    .unwrap_or_else(|| product_id.to_string()),
-                aggregated.get(product_id).copied().unwrap_or(0),
-            )
-        })
-        .collect();
     if !movement_items.is_empty() {
         let reference = if receipt.trim().is_empty() {
             sale_id
@@ -882,23 +977,29 @@ pub async fn apply_sale_stock(
         )
         .await?;
     }
-    Ok(())
+    Ok(SaleStockResult {
+        total_cost_cents,
+        line_costs,
+    })
 }
 
+/// Returns stock at the cost it originally left at, so inventory value is restored exactly.
 pub async fn restore_sale_stock(
     tx: &mut Transaction<'_, Postgres>,
     location_id: Uuid,
     actor: &ActorContext,
     sale_id: Uuid,
-    items: &[(Uuid, i64)],
+    items: &[(Uuid, i64, i64)],
     reason: &str,
 ) -> Result<(), StatusCode> {
-    let mut aggregated: HashMap<Uuid, i64> = HashMap::new();
-    for (product_id, quantity) in items {
+    let mut aggregated: HashMap<Uuid, (i64, i64)> = HashMap::new();
+    for (product_id, quantity, value) in items {
         if *quantity <= 0 {
             return Err(StatusCode::BAD_REQUEST);
         }
-        *aggregated.entry(*product_id).or_insert(0) += *quantity;
+        let entry = aggregated.entry(*product_id).or_insert((0, 0));
+        entry.0 += *quantity;
+        entry.1 += *value;
     }
     let mut product_ids: Vec<Uuid> = aggregated.keys().copied().collect();
     product_ids.sort();
@@ -916,28 +1017,20 @@ pub async fn restore_sale_stock(
     for row in &rows {
         names.insert(row.product_id, row.product_name.clone());
     }
+    let mut movement_items: Vec<(Uuid, String, i64, i64)> = Vec::new();
     for product_id in &physical {
-        add_stock(
-            tx,
-            location_id,
+        let (quantity, value) = aggregated.get(product_id).copied().unwrap_or((0, 0));
+        add_stock_value(tx, location_id, *product_id, quantity, value).await?;
+        movement_items.push((
             *product_id,
-            aggregated.get(product_id).copied().unwrap_or(0),
-        )
-        .await?;
+            names
+                .get(product_id)
+                .cloned()
+                .unwrap_or_else(|| product_id.to_string()),
+            quantity,
+            value,
+        ));
     }
-    let movement_items: Vec<(Uuid, String, i64)> = physical
-        .iter()
-        .map(|product_id| {
-            (
-                *product_id,
-                names
-                    .get(product_id)
-                    .cloned()
-                    .unwrap_or_else(|| product_id.to_string()),
-                aggregated.get(product_id).copied().unwrap_or(0),
-            )
-        })
-        .collect();
     if !movement_items.is_empty() {
         record_movement(
             tx,
@@ -954,15 +1047,17 @@ pub async fn restore_sale_stock(
     Ok(())
 }
 
+/// Puts a replaced line back and takes the replacement out, returning the new line cost.
+#[allow(clippy::too_many_arguments)]
 pub async fn reconcile_sale_item_stock(
     tx: &mut Transaction<'_, Postgres>,
     location_id: Uuid,
     actor: &ActorContext,
     sale_id: Uuid,
-    old_item: (Uuid, i64),
+    old_item: (Uuid, i64, i64),
     new_item: (Uuid, i64),
     reference: &str,
-) -> Result<(), StatusCode> {
+) -> Result<i64, StatusCode> {
     if old_item.1 <= 0 || new_item.1 <= 0 {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -984,66 +1079,70 @@ pub async fn reconcile_sale_item_stock(
         .collect();
     physical.sort();
     let rows = lock_levels(tx, location_id, &physical).await?;
-    let mut names: HashMap<Uuid, String> = HashMap::new();
-    let mut available: HashMap<Uuid, i64> = HashMap::new();
-    for row in &rows {
-        names.insert(row.product_id, row.product_name.clone());
-        available.insert(row.product_id, row.quantity);
+    let mut locked: HashMap<Uuid, StockRow> = HashMap::new();
+    for row in rows {
+        locked.insert(row.product_id, row);
     }
     let old_physical = physical.contains(&old_item.0);
     let new_physical = physical.contains(&new_item.0);
     if new_physical {
-        let mut usable = available.get(&new_item.0).copied().unwrap_or(0);
-        if old_physical && old_item.0 == new_item.0 {
-            usable += old_item.1;
-        }
+        let available = locked.get(&new_item.0).map(|row| row.quantity).unwrap_or(0);
+        let usable = if old_physical && old_item.0 == new_item.0 {
+            available + old_item.1
+        } else {
+            available
+        };
         if usable < new_item.1 {
             return Err(StatusCode::CONFLICT);
         }
     }
     if old_physical {
-        add_stock(tx, location_id, old_item.0, old_item.1).await?;
+        add_stock_value(tx, location_id, old_item.0, old_item.1, old_item.2).await?;
+        let name = locked
+            .get(&old_item.0)
+            .map(|row| row.product_name.clone())
+            .unwrap_or_else(|| old_item.0.to_string());
         record_movement(
             tx,
             "sale_void",
-            "Sale item updated - previous quantity restored",
+            "Sale item removed - previous quantity restored",
             actor,
             Some(location_id),
             None,
             Some(sale_id),
-            &[(
-                old_item.0,
-                names
-                    .get(&old_item.0)
-                    .cloned()
-                    .unwrap_or_else(|| old_item.0.to_string()),
-                old_item.1,
-            )],
+            &[(old_item.0, name, old_item.1, old_item.2)],
         )
         .await?;
     }
+    let mut new_cost = 0i64;
     if new_physical {
-        apply_delta(tx, location_id, new_item.0, -new_item.1).await?;
+        let row = locked.get(&new_item.0).ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        if old_physical && old_item.0 == new_item.0 {
+            // The row was mutated above, so recompute availability from the locked copy.
+            let refreshed = StockRow {
+                location_id: row.location_id,
+                product_id: row.product_id,
+                product_name: row.product_name.clone(),
+                quantity: row.quantity + old_item.1,
+                value_cents: row.value_cents + old_item.2,
+            };
+            new_cost = take_stock(tx, &refreshed, new_item.1).await?;
+        } else {
+            new_cost = take_stock(tx, row, new_item.1).await?;
+        }
         record_movement(
             tx,
             "sale",
-            &format!("Sale item updated {reference}"),
+            &format!("Sale item replaced {reference}"),
             actor,
             Some(location_id),
             None,
             Some(sale_id),
-            &[(
-                new_item.0,
-                names
-                    .get(&new_item.0)
-                    .cloned()
-                    .unwrap_or_else(|| new_item.0.to_string()),
-                new_item.1,
-            )],
+            &[(new_item.0, row.product_name.clone(), new_item.1, new_cost)],
         )
         .await?;
     }
-    Ok(())
+    Ok(new_cost)
 }
 
 fn movement_from_row(row: &PgRow) -> Result<StockMovement, StatusCode> {

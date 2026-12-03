@@ -10,16 +10,20 @@ FastSales is a sales management system with a Rust API, a Leptos web interface, 
 - Product management with pricing, product type, description, and custom details
 - Stock management with shops/warehouses, per-location stock levels, adjustments, transfers, and an auditable movement history
 - Automatic stock reduction for physical products on every sale, using the staff member's assigned location
-- Transaction voiding with a required reason and automatic stock restoration
+- Double-entry accounting: chart of accounts, journal, trial balance, profit & loss, balance sheet, fiscal periods, and subledger reconciliation
+- Weighted-average inventory costing with automatic cost of goods sold on every sale
+- Configurable taxation (Ghana NHIL/GETFund/COVID-19/VAT) with per-line tax snapshots and VAT invoice numbering
+- Split tender and multi-method payments, with any unpaid balance recorded as a receivable
+- Transaction voiding with a required reason, automatic stock restoration, and a balanced journal reversal
 - Customer management with optional middle name and custom customer details
 - Sales transaction creation, editing, deletion, and detail views
 - Legacy single-item sales support
 - Paginated Transactions browser with search, date filters, customer/cashier columns, and click-through details
 - Transactions History page with start/end date pickers, available to admins and POS staff
-- Staff management with Admin/POS roles, location assignment, and staff transaction history
-- Business settings for the receipt business name and farewell message
-- Dedicated POS portal with a product cart and paginated recent sales (10 per page)
-- Print-ready 80mm receipt view with browser printing from POS success and Transaction Details
+- Staff management with Admin/Accountant/POS roles, location assignment, and staff transaction history
+- Business settings for the receipt business name, farewell message, tax identity, and the `Enable Taxation` switch
+- Dedicated POS portal with a product cart, payment method selection, tendered amount and change, and paginated recent sales (10 per page)
+- Print-ready 80mm receipt view with business identity, invoice number, tax breakdown, tender lines, and browser printing from POS success and Transaction Details
 - Dashboard views
 - Sales reports with date filters, top products, and sales summaries
 - Swagger UI and generated OpenAPI documentation
@@ -242,11 +246,12 @@ Compose interpolates `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` int
 
 ## Roles and access
 
-Staff accounts have one of two roles:
+Staff accounts have one of three roles:
 
 | Role | Access |
 | --- | --- |
-| `admin` | Full system: dashboard, products, customers, stock management, locations, all sales, reports, staff management, settings, and uploads |
+| `admin` | Full system: dashboard, products, customers, stock management, locations, all sales, reports, accounting, staff management, settings, and uploads |
+| `accountant` | Read-only finance: the accounting pages and statements, plus reference data. Cannot change sales, products, staff, or settings |
 | `pos` | POS portal and personal history: browse products/customers, register sales at their assigned location, and review their own transactions by date |
 
 Role rules:
@@ -257,7 +262,9 @@ Role rules:
 - POS accounts can only read their own staff transactions and sales summary.
 - POS accounts must be assigned to an active location. Sales deduct stock from that location.
 - POS users are redirected to `/pos` after login; the web UI hides admin navigation and guards admin routes.
+- Accounting endpoints require the `admin` or `accountant` role. Only `admin` can post manual journals, opening balances, or change accounting settings.
 - New staff default to the `pos` role. Existing accounts are migrated to `pos`, except the seeded `admin` account which is promoted to `admin`.
+- `accountant` accounts can read the books but cannot post manual journals, change accounting settings, void sales, or edit operational data.
 
 To create an admin, set the role to `admin` in the staff form or API payload:
 
@@ -294,7 +301,93 @@ Admin web pages live under `/stock`:
 
 Staff are assigned a location in the Staff form. Sales use the responsible staff member's location, set the sale branch from that location, and deduct stock atomically inside the sale transaction. POS and mobile clients receive `409 Conflict` when location stock is insufficient. Duplicate POS receipt numbers at the same location return the existing sale without deducting stock twice.
 
-Transaction Details includes **Void Transaction** for admins. Voiding requires a reason, restores physical stock, writes a `sale_void` movement, and removes the sale.
+Stock is valued at moving weighted average per location and product. Each inbound movement carries a unit cost (the product cost, or the cost supplied on an adjustment), and each outbound movement removes value at the location's current average, flushing the whole remaining value when the last unit leaves. This keeps `stock_levels.value_cents` aligned with the Inventory account in the ledger.
+
+Transaction Details includes **Void Transaction** for admins. Voiding requires a reason, restores physical stock at its original cost, writes a `sale_void` movement, posts a balanced journal reversal, reverses the recorded payments, and freezes the sale with `status = voided`. Nothing is deleted.
+
+A posted sale is immutable: editing or deleting its lines returns `409 Conflict`. Corrections are made by voiding and re-issuing.
+
+## Accounting
+
+FastSales keeps a double-entry general ledger alongside the operational data. The journal is append-only, every entry balances, and every business event that moves money or value posts through one posting service.
+
+### How sales reach the ledger
+
+For each sale the server prices the basket itself, so the document, the journal, and the receipt can never disagree:
+
+1. Line gross = `quantity x unit price - line discount` (tax-inclusive).
+2. When taxation is enabled, the gross is split into a net amount and each levy, using largest-remainder rounding so the parts add back to the gross exactly.
+3. Stock leaves at the location's weighted average cost and becomes cost of goods sold.
+4. Payments are recorded as tender; any shortfall becomes a receivable.
+
+The resulting entry is:
+
+```
+Dr  Cash / Bank / Mobile Money / Card   amount tendered
+Dr  Accounts Receivable                 unpaid balance
+Dr  Sales Discounts                     total line discounts
+    Cr  Sales Revenue                   net revenue plus discounts
+    Cr  VAT / NHIL / GETFund / COVID    output tax components
+    Cr  Inventory                       cost of goods sold
+Dr  Cost of Goods Sold                  cost of goods sold
+```
+
+Stock adjustments post `Dr/Cr Inventory` against `5200 Inventory Adjustments`. Sales without recorded tender are treated as cash sales, matching what the POS and mobile clients assume.
+
+### Taxation
+
+`Enable Taxation` lives on `/settings` next to the business identity fields. When it is on, `business_settings.tax_enabled` is `true`, the tax code assigned to each product is applied, and receipts print the tax breakdown plus the TIN and VAT number.
+
+- Enabling requires a TIN and a VAT number.
+- The switch is forward-only, with the effective date stored in `tax_enabled_from`, so a period that was invoiced without VAT is never restated.
+- Rates live in `tax_components` and are effective-dated, so a rate change does not alter posted history.
+- The seeded `GH_STANDARD` code compounds NHIL 2.5%, GETFund 2.5% and COVID-19 1% on the net value, then VAT 15% on the net plus those levies.
+
+### Pages and endpoints
+
+The admin sidebar links to `/accounting`, organised in tabs:
+
+| Tab | Endpoint | Purpose |
+| --- | --- | --- |
+| Overview | `GET /api/accounting/summary` and `GET /api/accounting/reconciliation` | Posting status, cash, receivables, inventory value, period revenue, and ledger-to-subledger reconciliation |
+| Journal | `GET /api/accounting/journal` | Entry list with drill-down lines, source document, and posting user |
+| Trial Balance | `GET /api/accounting/trial-balance` | Debits and credits per account for a date range |
+| Profit & Loss | `GET /api/accounting/profit-and-loss` | Revenue, cost of sales, gross profit, expenses, and net profit |
+| Balance Sheet | `GET /api/accounting/balance-sheet` | Assets, liabilities, and equity with current-period earnings |
+| Periods | `GET /api/accounting/periods` | Monthly fiscal periods and their status |
+| Chart of Accounts | `GET /api/accounting/accounts` | The postable accounts used by the posting rules |
+
+Write endpoints are admin-only:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/accounting/opening-balances` | Post go-live balances; any difference is parked in `3000 Opening Balance Equity` |
+| `POST /api/accounting/manual-journal` | Post a balanced adjusting entry |
+| `POST /api/accounting/post-pending` | Catch up sales that were recorded while posting was disabled |
+| `PUT /api/accounting/settings` | Enable posting, set the go-live date and fiscal year start |
+| `POST /api/accounting/periods/{name}/close` and `/reopen` | Close or reopen a month |
+
+`GET /api/accounting/payment-methods` and `GET /api/accounting/tax-codes` are available to every authenticated staff member because the POS needs them to take payment and price tax.
+
+### Go-live runbook
+
+Posting starts disabled so no figures are invented. To put a real deployment on the ledger:
+
+1. Set the product unit costs and tax codes in `/products`.
+2. Open `/settings`, fill in the TIN, VAT number, address, and contact details.
+3. `POST /api/accounting/post-pending`, then `PUT /api/accounting/settings` with `posting_enabled: true`.
+4. `POST /api/accounting/opening-balances` with the cash, bank, and inventory balances as of the go-live date. Use the Inventory figure shown on the Accounting overview so the reconciliation ties.
+5. Confirm the Overview tab reports "Ledger and subledger agree" and that the balance sheet states "Assets equal liabilities plus equity."
+
+Sales dated before `go_live_date` are excluded from posting and from the close checklist, so historic demo or migrated data never blocks a period close.
+
+### Fiscal control
+
+- Posting takes a shared lock on the target fiscal period, and closing takes an exclusive lock, so a close cannot race a posting.
+- Closing a period is blocked while unposted sales remain in it.
+- The journal rejects `UPDATE` and `DELETE` at the database level; corrections are reversals.
+- Invoice and credit-note numbers come from `invoice_sequences`, locked per location and fiscal year.
+- `journal_entries` is unique on `(source_type, source_id, kind)`, so retries and catch-up runs never double-post.
 
 ## Business settings
 
@@ -304,8 +397,15 @@ Admins can open `/settings` to set the details printed on receipts:
 | --- | --- |
 | Name of Business | `Myvlon Supermarket Chain` |
 | Receipt Farewell Message | `Thanks for your Business!` |
+| TIN | empty |
+| VAT Number | empty |
+| Address, Phone, Email | empty |
+| Timezone | `Africa/Accra` |
+| Enable Taxation | off |
 
-Blank values fall back to these defaults. Receipts display the business name as the heading, the staff member who served the transaction, and the farewell message at the bottom. Existing receipts pick up the latest settings when opened.
+Blank business name and farewell values fall back to the defaults. Receipts display the business name as the heading, the branch, the tax identity when taxation is enabled, the staff member who served the transaction, the invoice number, the tax breakdown, the tender lines, and the farewell message at the bottom. Existing receipts pick up the latest settings when opened.
+
+The timezone decides which calendar day a sale posts on, so a late-evening sale lands in the correct fiscal period.
 
 ## Seed data
 
@@ -317,6 +417,9 @@ The `0011_seed_data.sql` migration populates demo master data when `SEED_DATA` i
 - Physical products with stock at Main Store and Airport Shop plus a delivery service
 - Initial stock movements for the seeded stock
 - Two demo sales with receipt items, so the dashboard, transactions, and receipt views have data
+- Unit costs (65% of list price) and the `GH_STANDARD` tax code on every physical product (`0017_seed_costs_and_tax.sql`), so inventory is valued and sales are taxed out of the box
+
+Accounting posting itself starts disabled. Run `POST /api/accounting/post-pending` and then enable posting from the API once the demo data is in place; see the go-live runbook in the Accounting section.
 
 Set `SEED_DATA=false` before the first migration to start with an empty catalogue:
 
@@ -387,7 +490,8 @@ curl http://127.0.0.1:3000/api/products \
 | Sales reports | Admin only: today's/weekly stats, top products, and product sales summaries |
 | Staff | Admin only: `GET/POST /api/staff`, `GET/DELETE /api/staff/:id`; any staff: update own profile via `PUT /api/staff/:id` (role and location cannot be changed by POS staff) |
 | Files | Admin only: `POST /api/upload` |
-| Configuration | Any staff: `GET /api/currency`, `GET /api/settings`; admin only: `PUT /api/settings` |
+| Configuration | Any staff: `GET /api/currency`, `GET /api/settings`, `GET /api/accounting/payment-methods`, `GET /api/accounting/tax-codes`; admin only: `PUT /api/settings` |
+| Accounting | Admin and accountant: `GET /api/accounting/accounts`, `/summary`, `/journal`, `/trial-balance`, `/profit-and-loss`, `/balance-sheet`, `/periods`, `/reconciliation`; admin only: `PUT /api/accounting/settings`, `POST /api/accounting/manual-journal`, `POST /api/accounting/opening-balances`, `POST /api/accounting/post-pending`, `POST /api/accounting/periods/:name/close`, `POST /api/accounting/periods/:name/reopen` |
 
 The following report routes are exposed by the backend:
 
@@ -406,7 +510,7 @@ When the backend is running:
 - OpenAPI JSON: `http://127.0.0.1:3000/api-doc/openapi.json`
 - Generated debug OpenAPI file: `openapi.json` in the repository root
 
-The API uses integer cents for prices and totals.
+The API uses integer cents for prices and totals. A sale request may omit all money fields: the server prices the basket from the product catalogue, applies the tax rules, and computes the totals.
 
 ## Database
 
@@ -427,3 +531,9 @@ The migrations define:
 - Per-location stock levels and append-only stock movements
 - Optional customer assignments
 - Stored product names and prices on sale items
+- Product unit costs and tax codes, plus weighted-average inventory value per stock level
+- A chart of accounts, fiscal periods, and an append-only journal with balance triggers
+- Tax codes and effective-dated tax components
+- Payment methods and append-only payments
+- Sale status, invoice numbers, and invoice sequences
+- Immutable posted sales and void-and-replace sale lines

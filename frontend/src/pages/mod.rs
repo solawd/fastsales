@@ -12,3 +12,4 @@ pub mod history;
 pub mod receipt;
 pub mod stock;
 pub mod settings;
+pub mod accounting;

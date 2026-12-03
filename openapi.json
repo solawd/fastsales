@@ -9,6 +9,482 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/accounting/accounts": {
+      "get": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "get_accounts",
+        "responses": {
+          "200": {
+            "description": "Chart of accounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Account"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/balance-sheet": {
+      "get": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "get_balance_sheet",
+        "responses": {
+          "200": {
+            "description": "Balance sheet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BalanceSheet"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/journal": {
+      "get": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "list_journal",
+        "responses": {
+          "200": {
+            "description": "Journal entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/JournalEntry"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/manual-journal": {
+      "post": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "post_manual_journal",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualJournalInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Posted entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JournalEntry"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/opening-balances": {
+      "post": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "post_opening_balances",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpeningBalanceInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Posted opening entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JournalEntry"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/payment-methods": {
+      "get": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "get_payment_methods",
+        "responses": {
+          "200": {
+            "description": "Payment methods",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PaymentMethod"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/periods": {
+      "get": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "get_periods",
+        "responses": {
+          "200": {
+            "description": "Fiscal periods",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FiscalPeriod"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/periods/{name}/checklist": {
+      "get": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "get_close_checklist",
+        "responses": {
+          "200": {
+            "description": "Close checklist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeriodCloseChecklist"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/periods/{name}/close": {
+      "post": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "close_period",
+        "responses": {
+          "200": {
+            "description": "Closed period",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FiscalPeriod"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Checklist not satisfied"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/periods/{name}/reopen": {
+      "post": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "reopen_period",
+        "responses": {
+          "200": {
+            "description": "Reopened period",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FiscalPeriod"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/post-pending": {
+      "post": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "post_pending",
+        "responses": {
+          "200": {
+            "description": "Catch-up result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostPendingResult"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/profit-and-loss": {
+      "get": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "get_profit_and_loss",
+        "responses": {
+          "200": {
+            "description": "Profit and loss",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfitAndLoss"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/reconciliation": {
+      "get": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "get_reconciliation",
+        "responses": {
+          "200": {
+            "description": "Subledger reconciliation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconciliationReport"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/settings": {
+      "put": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "update_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountingSettingsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated accounting settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountingSummary"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Sales are still unposted"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/summary": {
+      "get": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "get_summary",
+        "responses": {
+          "200": {
+            "description": "Accounting overview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountingSummary"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/tax-codes": {
+      "get": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "get_tax_codes",
+        "responses": {
+          "200": {
+            "description": "Tax codes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TaxCode"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/accounting/trial-balance": {
+      "get": {
+        "tags": [
+          "Accounting"
+        ],
+        "operationId": "get_trial_balance",
+        "responses": {
+          "200": {
+            "description": "Trial balance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrialBalance"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/auth/login": {
       "post": {
         "tags": [
@@ -1621,6 +2097,148 @@
   },
   "components": {
     "schemas": {
+      "Account": {
+        "type": "object",
+        "required": [
+          "id",
+          "code",
+          "name",
+          "account_type",
+          "normal_side",
+          "is_postable",
+          "currency",
+          "is_active"
+        ],
+        "properties": {
+          "account_type": {
+            "$ref": "#/components/schemas/AccountType"
+          },
+          "code": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "is_postable": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "normal_side": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "AccountType": {
+        "type": "string",
+        "enum": [
+          "asset",
+          "liability",
+          "equity",
+          "revenue",
+          "expense"
+        ]
+      },
+      "AccountingSettingsInput": {
+        "type": "object",
+        "required": [
+          "posting_enabled"
+        ],
+        "properties": {
+          "fiscal_year_start_month": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "go_live_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "posting_enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AccountingSummary": {
+        "type": "object",
+        "required": [
+          "posting_enabled",
+          "tax_enabled",
+          "unposted_sales",
+          "current_period_entries",
+          "ar_outstanding_cents",
+          "cash_and_bank_cents",
+          "inventory_value_cents",
+          "revenue_this_period_cents",
+          "expenses_this_period_cents"
+        ],
+        "properties": {
+          "ar_outstanding_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cash_and_bank_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "current_period_entries": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expenses_this_period_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "go_live_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "inventory_value_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "open_period": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "posting_enabled": {
+            "type": "boolean"
+          },
+          "revenue_this_period_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "tax_enabled": {
+            "type": "boolean"
+          },
+          "unposted_sales": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "AuthRequest": {
         "type": "object",
         "required": [
@@ -1657,6 +2275,68 @@
           }
         }
       },
+      "BalanceSheet": {
+        "type": "object",
+        "required": [
+          "as_of",
+          "assets",
+          "total_assets_cents",
+          "liabilities",
+          "total_liabilities_cents",
+          "equity",
+          "total_equity_cents",
+          "current_year_earnings_cents",
+          "total_liabilities_and_equity_cents",
+          "balanced"
+        ],
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date"
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatementLine"
+            }
+          },
+          "balanced": {
+            "type": "boolean"
+          },
+          "current_year_earnings_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "equity": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatementLine"
+            }
+          },
+          "liabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatementLine"
+            }
+          },
+          "total_assets_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_equity_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_liabilities_and_equity_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_liabilities_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "BusinessSettings": {
         "type": "object",
         "required": [
@@ -1664,10 +2344,38 @@
           "receipt_farewell_message"
         ],
         "properties": {
+          "address": {
+            "type": "string"
+          },
           "business_name": {
             "type": "string"
           },
+          "email": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
           "receipt_farewell_message": {
+            "type": "string"
+          },
+          "tax_enabled": {
+            "type": "boolean"
+          },
+          "tax_enabled_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "tin": {
+            "type": "string"
+          },
+          "vat_number": {
             "type": "string"
           }
         }
@@ -1780,6 +2488,213 @@
           }
         }
       },
+      "FiscalPeriod": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "start_date",
+          "end_date",
+          "status",
+          "entry_count"
+        ],
+        "properties": {
+          "closed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "closed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "end_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "entry_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "status": {
+            "$ref": "#/components/schemas/FiscalPeriodStatus"
+          }
+        }
+      },
+      "FiscalPeriodStatus": {
+        "type": "string",
+        "enum": [
+          "open",
+          "closed"
+        ]
+      },
+      "JournalEntry": {
+        "type": "object",
+        "required": [
+          "id",
+          "entry_no",
+          "entry_date",
+          "period_id",
+          "period_name",
+          "source_type",
+          "kind",
+          "memo",
+          "created_at",
+          "lines"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "entry_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "entry_no": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JournalLine"
+            }
+          },
+          "memo": {
+            "type": "string"
+          },
+          "period_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "period_name": {
+            "type": "string"
+          },
+          "posted_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "posted_by_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reversal_of_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "source_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "source_type": {
+            "type": "string"
+          }
+        }
+      },
+      "JournalLine": {
+        "type": "object",
+        "required": [
+          "id",
+          "account_id",
+          "account_code",
+          "account_name",
+          "debit_cents",
+          "credit_cents"
+        ],
+        "properties": {
+          "account_code": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "account_name": {
+            "type": "string"
+          },
+          "credit_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "customer_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "debit_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "location_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "memo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "product_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "staff_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
       "Location": {
         "type": "object",
         "required": [
@@ -1844,6 +2759,264 @@
           "warehouse"
         ]
       },
+      "ManualJournalInput": {
+        "type": "object",
+        "required": [
+          "entry_date",
+          "memo",
+          "lines"
+        ],
+        "properties": {
+          "entry_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManualJournalLineInput"
+            }
+          },
+          "memo": {
+            "type": "string"
+          }
+        }
+      },
+      "ManualJournalLineInput": {
+        "type": "object",
+        "required": [
+          "account_code"
+        ],
+        "properties": {
+          "account_code": {
+            "type": "string"
+          },
+          "credit_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "debit_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "memo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "OpeningBalanceInput": {
+        "type": "object",
+        "required": [
+          "lines"
+        ],
+        "properties": {
+          "entry_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpeningBalanceLineInput"
+            }
+          }
+        }
+      },
+      "OpeningBalanceLineInput": {
+        "type": "object",
+        "required": [
+          "account_code"
+        ],
+        "properties": {
+          "account_code": {
+            "type": "string"
+          },
+          "credit_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "debit_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Payment": {
+        "type": "object",
+        "required": [
+          "id",
+          "sale_id",
+          "method",
+          "method_name",
+          "amount_cents",
+          "created_at"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "method": {
+            "type": "string"
+          },
+          "method_name": {
+            "type": "string"
+          },
+          "received_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "received_by_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reverses_payment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "sale_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "PaymentInput": {
+        "type": "object",
+        "required": [
+          "method",
+          "amount_cents"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64",
+            "example": 5000
+          },
+          "method": {
+            "type": "string"
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PaymentMethod": {
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "account_id",
+          "account_code",
+          "is_cash",
+          "is_active"
+        ],
+        "properties": {
+          "account_code": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "code": {
+            "type": "string"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "is_cash": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "PeriodCloseChecklist": {
+        "type": "object",
+        "required": [
+          "period",
+          "unposted_sales",
+          "unbalanced_entries",
+          "draft_entries",
+          "can_close"
+        ],
+        "properties": {
+          "can_close": {
+            "type": "boolean"
+          },
+          "draft_entries": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "period": {
+            "type": "string"
+          },
+          "unbalanced_entries": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unposted_sales": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PostPendingResult": {
+        "type": "object",
+        "required": [
+          "posted",
+          "failed",
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "posted": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "Product": {
         "type": "object",
         "required": [
@@ -1851,11 +3024,16 @@
           "name",
           "description",
           "price_cents",
+          "cost_cents",
           "stock",
           "product_type",
           "details"
         ],
         "properties": {
+          "cost_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
           "description": {
             "type": "string"
           },
@@ -1882,6 +3060,13 @@
           "stock": {
             "type": "integer",
             "format": "int64"
+          },
+          "tax_code_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -1931,6 +3116,10 @@
           "details"
         ],
         "properties": {
+          "cost_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
           "description": {
             "type": "string"
           },
@@ -1953,6 +3142,13 @@
           "stock": {
             "type": "integer",
             "format": "int64"
+          },
+          "tax_code_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -1983,6 +3179,122 @@
           "physical_good",
           "service"
         ]
+      },
+      "ProfitAndLoss": {
+        "type": "object",
+        "required": [
+          "start_date",
+          "end_date",
+          "revenue",
+          "total_revenue_cents",
+          "cost_of_sales",
+          "total_cost_of_sales_cents",
+          "gross_profit_cents",
+          "expenses",
+          "total_expenses_cents",
+          "net_profit_cents"
+        ],
+        "properties": {
+          "cost_of_sales": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatementLine"
+            }
+          },
+          "end_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "expenses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatementLine"
+            }
+          },
+          "gross_profit_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "net_profit_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "revenue": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatementLine"
+            }
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "total_cost_of_sales_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_expenses_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_revenue_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ReconciliationReport": {
+        "type": "object",
+        "required": [
+          "as_of",
+          "rows",
+          "all_reconciled"
+        ],
+        "properties": {
+          "all_reconciled": {
+            "type": "boolean"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReconciliationRow"
+            }
+          }
+        }
+      },
+      "ReconciliationRow": {
+        "type": "object",
+        "required": [
+          "account_code",
+          "account_name",
+          "ledger_balance_cents",
+          "source_balance_cents",
+          "difference_cents"
+        ],
+        "properties": {
+          "account_code": {
+            "type": "string"
+          },
+          "account_name": {
+            "type": "string"
+          },
+          "difference_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ledger_balance_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source_balance_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "Sale": {
         "type": "object",
@@ -2031,6 +3343,22 @@
             "type": "string",
             "format": "uuid"
           },
+          "invoice_number": {
+            "type": "string"
+          },
+          "journal_entry_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "payments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Payment"
+            }
+          },
           "receipt_number": {
             "type": "string"
           },
@@ -2053,6 +3381,15 @@
             "type": "string",
             "format": "uuid"
           },
+          "status": {
+            "$ref": "#/components/schemas/SaleStatus"
+          },
+          "taxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SaleTaxLine"
+            }
+          },
           "total_cents": {
             "type": "integer",
             "format": "int64"
@@ -2068,13 +3405,8 @@
         "required": [
           "date_and_time",
           "sale_items",
-          "total_cents",
-          "discount",
-          "total_resolved",
           "sales_channel",
           "staff_responsible",
-          "company_branch",
-          "car_number",
           "receipt_number"
         ],
         "properties": {
@@ -2099,6 +3431,12 @@
             "type": "integer",
             "format": "int64"
           },
+          "payments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaymentInput"
+            }
+          },
           "receipt_number": {
             "type": "string"
           },
@@ -2117,7 +3455,8 @@
           },
           "total_cents": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "Ignored: the server computes all money from product prices and the tax rules."
           },
           "total_resolved": {
             "type": "integer",
@@ -2137,6 +3476,10 @@
           "total_resolved"
         ],
         "properties": {
+          "cost_total_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
           "customer_id": {
             "type": [
               "string",
@@ -2152,9 +3495,17 @@
             "type": "integer",
             "format": "int64"
           },
+          "gross_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "net_cents": {
+            "type": "integer",
+            "format": "int64"
           },
           "note": {
             "type": [
@@ -2183,7 +3534,25 @@
             "type": "integer",
             "format": "int64"
           },
+          "replaces_item_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "sale_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "tax_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "tax_code_id": {
             "type": [
               "string",
               "null"
@@ -2197,6 +3566,17 @@
           "total_resolved": {
             "type": "integer",
             "format": "int64"
+          },
+          "unit_cost_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "voided_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           }
         }
       },
@@ -2205,10 +3585,7 @@
         "required": [
           "product_id",
           "date_of_sale",
-          "quantity",
-          "discount",
-          "total_cents",
-          "total_resolved"
+          "quantity"
         ],
         "properties": {
           "customer_id": {
@@ -2254,6 +3631,37 @@
           "total_resolved": {
             "type": "integer",
             "format": "int64"
+          },
+          "unit_price_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional price override; the product price is used when absent."
+          }
+        }
+      },
+      "SaleStatus": {
+        "type": "string",
+        "enum": [
+          "posted",
+          "voided"
+        ]
+      },
+      "SaleTaxLine": {
+        "type": "object",
+        "required": [
+          "component_name",
+          "amount_cents"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "component_name": {
+            "type": "string"
           }
         }
       },
@@ -2422,7 +3830,8 @@
         "type": "string",
         "enum": [
           "admin",
-          "pos"
+          "pos",
+          "accountant"
         ]
       },
       "StaffSalesSummary": {
@@ -2448,6 +3857,31 @@
           "transaction_count": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "StatementLine": {
+        "type": "object",
+        "required": [
+          "account_id",
+          "code",
+          "name",
+          "amount_cents"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -2499,6 +3933,14 @@
           "quantity": {
             "type": "integer",
             "format": "int64"
+          },
+          "unit_cost_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Cost per unit for stock increases; falls back to the product cost when absent."
           }
         }
       },
@@ -2668,6 +4110,87 @@
           }
         }
       },
+      "TaxCode": {
+        "type": "object",
+        "required": [
+          "id",
+          "code",
+          "name",
+          "is_active",
+          "components"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaxComponent"
+            }
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "TaxComponent": {
+        "type": "object",
+        "required": [
+          "id",
+          "code",
+          "name",
+          "rate_bps",
+          "basis",
+          "account_id",
+          "account_code",
+          "effective_from"
+        ],
+        "properties": {
+          "account_code": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "basis": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "effective_from": {
+            "type": "string",
+            "format": "date"
+          },
+          "effective_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rate_bps": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "TopProduct": {
         "type": "object",
         "required": [
@@ -2681,6 +4204,79 @@
           "total_sales_cents": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "TrialBalance": {
+        "type": "object",
+        "required": [
+          "start_date",
+          "end_date",
+          "rows",
+          "total_debit_cents",
+          "total_credit_cents"
+        ],
+        "properties": {
+          "end_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrialBalanceRow"
+            }
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "total_credit_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_debit_cents": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "TrialBalanceRow": {
+        "type": "object",
+        "required": [
+          "account_id",
+          "code",
+          "name",
+          "account_type",
+          "debit_cents",
+          "credit_cents",
+          "balance_cents"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "account_type": {
+            "$ref": "#/components/schemas/AccountType"
+          },
+          "balance_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "code": {
+            "type": "string"
+          },
+          "credit_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "debit_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -2731,6 +4327,10 @@
     {
       "name": "Auth",
       "description": "Authentication"
+    },
+    {
+      "name": "Accounting",
+      "description": "Ledger, statements, and fiscal control"
     }
   ]
 }

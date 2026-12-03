@@ -10,8 +10,10 @@ pub struct Product {
     pub name: String,
     pub description: String,
     pub price_cents: i64,
+    pub cost_cents: i64,
     pub stock: i64,
     pub product_type: ProductType,
+    pub tax_code_id: Option<Uuid>,
     #[schema(no_recursion)]
     pub details: Vec<ProductDetails>,
 }
@@ -27,8 +29,12 @@ pub struct ProductInput {
     pub name: String,
     pub description: String,
     pub price_cents: i64,
+    #[serde(default)]
+    pub cost_cents: i64,
     pub stock: i64,
     pub product_type: ProductType,
+    #[serde(default)]
+    pub tax_code_id: Option<Uuid>,
     #[schema(no_recursion)]
     pub details: Vec<ProductDetailsInput>,
 }
@@ -146,6 +152,22 @@ pub struct SaleItem {
     pub note: Option<String>,
     pub product_name: Option<String>,
     pub price_per_item: Option<i64>,
+    #[serde(default)]
+    pub tax_code_id: Option<Uuid>,
+    #[serde(default)]
+    pub gross_cents: i64,
+    #[serde(default)]
+    pub net_cents: i64,
+    #[serde(default)]
+    pub tax_cents: i64,
+    #[serde(default)]
+    pub unit_cost_cents: i64,
+    #[serde(default)]
+    pub cost_total_cents: i64,
+    #[serde(default)]
+    pub voided_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub replaces_item_id: Option<Uuid>,
 }
 
 impl std::fmt::Display for SaleItem {
@@ -160,15 +182,24 @@ impl std::fmt::Display for SaleItem {
 
 #[derive(Serialize, Deserialize, ToSchema, Debug)]
 pub struct SaleItemInput {
+    #[serde(default)]
     pub sale_id: Option<Uuid>,
     pub product_id: Uuid,
+    #[serde(default)]
     pub customer_id: Option<Uuid>,
     pub date_of_sale: DateTime<Utc>,
     pub quantity: i64,
+    #[serde(default)]
     pub discount: i64,
+    #[serde(default)]
     pub total_cents: i64,
-    pub total_resolved: i64, // Amount resolved in cents
+    #[serde(default)]
+    pub total_resolved: i64,
+    #[serde(default)]
     pub note: Option<String>,
+    /// Optional price override; the product price is used when absent.
+    #[serde(default)]
+    pub unit_price_cents: Option<i64>,
 }
 
 #[derive(Clone, Serialize, Deserialize, ToSchema, Debug)]
@@ -216,6 +247,22 @@ pub struct Sale {
     pub receipt_number: String,
     pub customer_name: Option<String>,
     pub staff_name: Option<String>,
+    #[serde(default)]
+    pub status: SaleStatus,
+    #[serde(default)]
+    pub invoice_number: String,
+    #[serde(default)]
+    pub journal_entry_id: Option<Uuid>,
+    #[serde(default)]
+    pub payments: Vec<Payment>,
+    #[serde(default)]
+    pub taxes: Vec<SaleTaxLine>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SaleTaxLine {
+    pub component_name: String,
+    pub amount_cents: i64,
 }
 
 impl std::fmt::Display for Sale {
@@ -226,17 +273,26 @@ impl std::fmt::Display for Sale {
 
 #[derive(Serialize, Deserialize, ToSchema, Debug)]
 pub struct SaleInput {
+    #[serde(default)]
     pub customer_id: Option<Uuid>,
     pub date_and_time: DateTime<Utc>,
     pub sale_items: Vec<SaleItemInput>,
+    /// Ignored: the server computes all money from product prices and the tax rules.
+    #[serde(default)]
     pub total_cents: i64,
+    #[serde(default)]
     pub discount: i64,
+    #[serde(default)]
     pub total_resolved: i64,
     pub sales_channel: SalesChannel,
     pub staff_responsible: Uuid,
+    #[serde(default)]
     pub company_branch: String,
+    #[serde(default)]
     pub car_number: String,
     pub receipt_number: String,
+    #[serde(default)]
+    pub payments: Vec<PaymentInput>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, Debug)]
@@ -244,6 +300,7 @@ pub struct SaleInput {
 pub enum StaffRole {
     Admin,
     Pos,
+    Accountant,
 }
 
 impl StaffRole {
@@ -251,11 +308,16 @@ impl StaffRole {
         match self {
             StaffRole::Admin => "admin",
             StaffRole::Pos => "pos",
+            StaffRole::Accountant => "accountant",
         }
     }
 
     pub fn is_admin(&self) -> bool {
         matches!(self, StaffRole::Admin)
+    }
+
+    pub fn can_access_accounting(&self) -> bool {
+        matches!(self, StaffRole::Admin | StaffRole::Accountant)
     }
 }
 
@@ -264,6 +326,7 @@ impl std::fmt::Display for StaffRole {
         match self {
             StaffRole::Admin => write!(f, "Admin"),
             StaffRole::Pos => write!(f, "POS"),
+            StaffRole::Accountant => write!(f, "Accountant"),
         }
     }
 }
@@ -275,6 +338,7 @@ impl FromStr for StaffRole {
         match value {
             "admin" => Ok(StaffRole::Admin),
             "pos" => Ok(StaffRole::Pos),
+            "accountant" => Ok(StaffRole::Accountant),
             _ => Err(()),
         }
     }
@@ -441,6 +505,9 @@ pub struct StockLevel {
 pub struct StockItemInput {
     pub product_id: Uuid,
     pub quantity: i64,
+    /// Cost per unit for stock increases; falls back to the product cost when absent.
+    #[serde(default)]
+    pub unit_cost_cents: Option<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, Debug)]
@@ -509,4 +576,413 @@ pub struct VoidTransactionInput {
 pub struct BusinessSettings {
     pub business_name: String,
     pub receipt_farewell_message: String,
+    #[serde(default)]
+    pub tin: String,
+    #[serde(default)]
+    pub vat_number: String,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default = "default_timezone")]
+    pub timezone: String,
+    #[serde(default)]
+    pub tax_enabled: bool,
+    #[serde(default)]
+    pub tax_enabled_from: Option<NaiveDate>,
+}
+
+fn default_timezone() -> String {
+    "Africa/Accra".to_string()
+}
+
+impl Default for BusinessSettings {
+    fn default() -> Self {
+        Self {
+            business_name: "Myvlon Supermarket Chain".to_string(),
+            receipt_farewell_message: "Thanks for your Business!".to_string(),
+            tin: String::new(),
+            vat_number: String::new(),
+            address: String::new(),
+            phone: String::new(),
+            email: String::new(),
+            timezone: default_timezone(),
+            tax_enabled: false,
+            tax_enabled_from: None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Accounting
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountType {
+    Asset,
+    Liability,
+    Equity,
+    Revenue,
+    Expense,
+}
+
+impl AccountType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AccountType::Asset => "asset",
+            AccountType::Liability => "liability",
+            AccountType::Equity => "equity",
+            AccountType::Revenue => "revenue",
+            AccountType::Expense => "expense",
+        }
+    }
+}
+
+impl FromStr for AccountType {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "asset" => Ok(AccountType::Asset),
+            "liability" => Ok(AccountType::Liability),
+            "equity" => Ok(AccountType::Equity),
+            "revenue" => Ok(AccountType::Revenue),
+            "expense" => Ok(AccountType::Expense),
+            _ => Err(()),
+        }
+    }
+}
+
+impl std::fmt::Display for AccountType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Account {
+    pub id: Uuid,
+    pub code: String,
+    pub name: String,
+    pub account_type: AccountType,
+    pub normal_side: String,
+    pub parent_id: Option<Uuid>,
+    pub is_postable: bool,
+    pub currency: String,
+    pub is_active: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FiscalPeriodStatus {
+    Open,
+    Closed,
+}
+
+impl FiscalPeriodStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            FiscalPeriodStatus::Open => "open",
+            FiscalPeriodStatus::Closed => "closed",
+        }
+    }
+}
+
+impl FromStr for FiscalPeriodStatus {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "open" => Ok(FiscalPeriodStatus::Open),
+            "closed" => Ok(FiscalPeriodStatus::Closed),
+            _ => Err(()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct FiscalPeriod {
+    pub id: Uuid,
+    pub name: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub status: FiscalPeriodStatus,
+    pub closed_at: Option<DateTime<Utc>>,
+    pub closed_by: Option<Uuid>,
+    pub entry_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct JournalLine {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    pub account_code: String,
+    pub account_name: String,
+    pub debit_cents: i64,
+    pub credit_cents: i64,
+    pub memo: Option<String>,
+    pub location_id: Option<Uuid>,
+    pub customer_id: Option<Uuid>,
+    pub product_id: Option<Uuid>,
+    pub staff_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct JournalEntry {
+    pub id: Uuid,
+    pub entry_no: i64,
+    pub entry_date: NaiveDate,
+    pub period_id: Uuid,
+    pub period_name: String,
+    pub source_type: String,
+    pub source_id: Option<Uuid>,
+    pub kind: String,
+    pub reversal_of_id: Option<Uuid>,
+    pub memo: String,
+    pub posted_by: Option<Uuid>,
+    pub posted_by_name: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub lines: Vec<JournalLine>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TrialBalanceRow {
+    pub account_id: Uuid,
+    pub code: String,
+    pub name: String,
+    pub account_type: AccountType,
+    pub debit_cents: i64,
+    pub credit_cents: i64,
+    pub balance_cents: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TrialBalance {
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub rows: Vec<TrialBalanceRow>,
+    pub total_debit_cents: i64,
+    pub total_credit_cents: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct StatementLine {
+    pub account_id: Uuid,
+    pub code: String,
+    pub name: String,
+    pub amount_cents: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ProfitAndLoss {
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub revenue: Vec<StatementLine>,
+    pub total_revenue_cents: i64,
+    pub cost_of_sales: Vec<StatementLine>,
+    pub total_cost_of_sales_cents: i64,
+    pub gross_profit_cents: i64,
+    pub expenses: Vec<StatementLine>,
+    pub total_expenses_cents: i64,
+    pub net_profit_cents: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct BalanceSheet {
+    pub as_of: NaiveDate,
+    pub assets: Vec<StatementLine>,
+    pub total_assets_cents: i64,
+    pub liabilities: Vec<StatementLine>,
+    pub total_liabilities_cents: i64,
+    pub equity: Vec<StatementLine>,
+    pub total_equity_cents: i64,
+    pub current_year_earnings_cents: i64,
+    pub total_liabilities_and_equity_cents: i64,
+    pub balanced: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct AccountingSummary {
+    pub posting_enabled: bool,
+    pub go_live_date: Option<NaiveDate>,
+    pub tax_enabled: bool,
+    pub unposted_sales: i64,
+    pub open_period: Option<String>,
+    pub current_period_entries: i64,
+    pub ar_outstanding_cents: i64,
+    pub cash_and_bank_cents: i64,
+    pub inventory_value_cents: i64,
+    pub revenue_this_period_cents: i64,
+    pub expenses_this_period_cents: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct AccountingSettingsInput {
+    pub posting_enabled: bool,
+    #[serde(default)]
+    pub go_live_date: Option<NaiveDate>,
+    #[serde(default = "default_fiscal_year_start_month")]
+    pub fiscal_year_start_month: i32,
+}
+
+fn default_fiscal_year_start_month() -> i32 {
+    1
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PaymentMethod {
+    pub code: String,
+    pub name: String,
+    pub account_id: Uuid,
+    pub account_code: String,
+    pub is_cash: bool,
+    pub is_active: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PaymentInput {
+    pub method: String,
+    #[schema(example = 5000)]
+    pub amount_cents: i64,
+    #[serde(default)]
+    pub reference: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Payment {
+    pub id: Uuid,
+    pub sale_id: Uuid,
+    pub method: String,
+    pub method_name: String,
+    pub amount_cents: i64,
+    pub reference: Option<String>,
+    pub received_by: Option<Uuid>,
+    pub received_by_name: Option<String>,
+    pub reverses_payment_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TaxComponent {
+    pub id: Uuid,
+    pub code: String,
+    pub name: String,
+    pub rate_bps: i64,
+    pub basis: String,
+    pub account_id: Uuid,
+    pub account_code: String,
+    pub effective_from: NaiveDate,
+    pub effective_to: Option<NaiveDate>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TaxCode {
+    pub id: Uuid,
+    pub code: String,
+    pub name: String,
+    pub is_active: bool,
+    pub components: Vec<TaxComponent>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SaleStatus {
+    Posted,
+    Voided,
+}
+
+impl Default for SaleStatus {
+    fn default() -> Self {
+        SaleStatus::Posted
+    }
+}
+
+impl SaleStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SaleStatus::Posted => "posted",
+            SaleStatus::Voided => "voided",
+        }
+    }
+}
+
+impl FromStr for SaleStatus {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "posted" => Ok(SaleStatus::Posted),
+            "voided" => Ok(SaleStatus::Voided),
+            _ => Err(()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ManualJournalLineInput {
+    pub account_code: String,
+    #[serde(default)]
+    pub debit_cents: i64,
+    #[serde(default)]
+    pub credit_cents: i64,
+    #[serde(default)]
+    pub memo: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ManualJournalInput {
+    pub entry_date: NaiveDate,
+    pub memo: String,
+    pub lines: Vec<ManualJournalLineInput>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct OpeningBalanceLineInput {
+    pub account_code: String,
+    #[serde(default)]
+    pub debit_cents: i64,
+    #[serde(default)]
+    pub credit_cents: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct OpeningBalanceInput {
+    #[serde(default)]
+    pub entry_date: Option<NaiveDate>,
+    pub lines: Vec<OpeningBalanceLineInput>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PostPendingResult {
+    pub posted: i64,
+    pub failed: i64,
+    pub errors: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PeriodCloseChecklist {
+    pub period: String,
+    pub unposted_sales: i64,
+    pub unbalanced_entries: i64,
+    pub draft_entries: i64,
+    pub can_close: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ReconciliationRow {
+    pub account_code: String,
+    pub account_name: String,
+    pub ledger_balance_cents: i64,
+    pub source_balance_cents: i64,
+    pub difference_cents: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ReconciliationReport {
+    pub as_of: NaiveDate,
+    pub rows: Vec<ReconciliationRow>,
+    pub all_reconciled: bool,
 }

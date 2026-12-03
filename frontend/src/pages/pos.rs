@@ -1,5 +1,8 @@
 use leptos::*;
-use shared::models::{Customer, Product, ProductType, Sale, SaleInput, SaleItemInput, SalesChannel, Staff, StockLevel};
+use shared::models::{
+    Customer, PaymentInput, PaymentMethod, Product, ProductType, Sale, SaleInput, SaleItemInput,
+    SalesChannel, Staff, StockLevel,
+};
 use uuid::Uuid;
 
 use crate::utils::CURRENCY;
@@ -32,6 +35,9 @@ pub fn PosPage() -> impl IntoView {
     let (submitting, set_submitting) = create_signal(false);
     let (recent, set_recent) = create_signal(Vec::<Sale>::new());
     let (recent_page, set_recent_page) = create_signal(1usize);
+    let (payment_methods, set_payment_methods) = create_signal(Vec::<PaymentMethod>::new());
+    let (payment_method, set_payment_method) = create_signal("cash".to_string());
+    let (tendered, set_tendered) = create_signal(String::new());
     const RECENT_PAGE_SIZE: usize = 10;
     let recent_pages = move || ((recent.get().len() + RECENT_PAGE_SIZE - 1) / RECENT_PAGE_SIZE).max(1);
     let paged_recent = move || {
@@ -57,6 +63,16 @@ pub fn PosPage() -> impl IntoView {
                 return;
             }
             let auth = format!("Bearer {}", token);
+
+            if let Ok(res) = Request::get("/api/accounting/payment-methods")
+                .header("Authorization", &auth)
+                .send()
+                .await
+            {
+                if let Ok(methods) = res.json::<Vec<PaymentMethod>>().await {
+                    set_payment_methods.set(methods);
+                }
+            }
 
             let staff = match Request::get("/api/auth/profile")
                 .header("Authorization", &auth)
@@ -225,6 +241,18 @@ pub fn PosPage() -> impl IntoView {
             .sum();
         let receipt_suffix: String = Uuid::new_v4().to_string().chars().take(4).collect();
         let receipt_number = format!("POS-{}-{}", now.timestamp_millis(), receipt_suffix);
+        let method = payment_method.get();
+        let tendered_cents: i64 = tendered
+            .get()
+            .trim()
+            .parse::<f64>()
+            .map(|value| (value * 100.0).round() as i64)
+            .unwrap_or(0);
+        let applied = if tendered_cents > 0 {
+            tendered_cents.min(total)
+        } else {
+            total
+        };
 
         let sale_items = items
             .iter()
@@ -238,6 +266,7 @@ pub fn PosPage() -> impl IntoView {
                 total_cents: item.unit_price_cents * item.quantity,
                 total_resolved: item.unit_price_cents * item.quantity,
                 note: Some("POS sale".to_string()),
+                unit_price_cents: Some(item.unit_price_cents),
             })
             .collect();
 
@@ -253,6 +282,11 @@ pub fn PosPage() -> impl IntoView {
             company_branch: "POS".to_string(),
             car_number: String::new(),
             receipt_number: receipt_number.clone(),
+            payments: vec![PaymentInput {
+                method: method.clone(),
+                amount_cents: applied,
+                reference: None,
+            }],
         };
 
         set_submitting.set(true);
@@ -531,6 +565,50 @@ pub fn PosPage() -> impl IntoView {
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1.25rem; font-size: 1.2rem; font-weight: 700;">
                         <span>"Total"</span>
                         <span>{move || format!("{} {:.2}", CURRENCY, total_cents() as f64 / 100.0)}</span>
+                    </div>
+
+                    <div style="display: flex; gap: 0.75rem; align-items: flex-end; margin-top: 1rem; flex-wrap: wrap;">
+                        <div style="display: flex; flex-direction: column; gap: 0.35rem; flex: 1; min-width: 140px;">
+                            <label style="font-size: 0.85rem; color: var(--text-muted);">"Payment method"</label>
+                            <select
+                                on:change=move |ev| set_payment_method.set(event_target_value(&ev))
+                                prop:value=move || payment_method.get()
+                                style="padding: 0.6rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-md);"
+                            >
+                                <For each=move || payment_methods.get() key=|method| method.code.clone() children=move |method| {
+                                    let code = method.code.clone();
+                                    let label = method.name.clone();
+                                    view! { <option value=code>{label}</option> }
+                                }/>
+                            </select>
+                        </div>
+                        <div style="display: flex; flex-direction: column; gap: 0.35rem; flex: 1; min-width: 140px;">
+                            <label style="font-size: 0.85rem; color: var(--text-muted);">{format!("Tendered ({})", CURRENCY)}</label>
+                            <input
+                                type="number"
+                                step="0.01"
+                                placeholder="Exact"
+                                prop:value=move || tendered.get()
+                                on:input=move |ev| set_tendered.set(event_target_value(&ev))
+                                style="padding: 0.6rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-md);"
+                            />
+                        </div>
+                        <div style="display: flex; flex-direction: column; gap: 0.35rem; min-width: 120px;">
+                            <label style="font-size: 0.85rem; color: var(--text-muted);">"Change"</label>
+                            <span style="font-weight: 600; padding: 0.6rem 0;">
+                                {move || {
+                                    let total = total_cents();
+                                    let paid: i64 = tendered
+                                        .get()
+                                        .trim()
+                                        .parse::<f64>()
+                                        .map(|value| (value * 100.0).round() as i64)
+                                        .unwrap_or(0);
+                                    let change = (paid - total).max(0);
+                                    format!("{} {:.2}", CURRENCY, change as f64 / 100.0)
+                                }}
+                            </span>
+                        </div>
                     </div>
 
                     <button

@@ -29,8 +29,9 @@ use shared::models::{
     Customer, CustomerInput, CustomerDetails, Product, ProductDetails, ProductInput, ProductType,
     SaleItem, SaleItemInput, Staff, StaffInput, StaffRole, UploadResponse, SalesStats, DailySales,
     SalesItemsListResponse, TopProduct, Sale, SaleInput, ProductSalesSummary, StaffSalesSummary,
-    BusinessSettings,
+    BusinessSettings, Payment, SaleStatus, SaleTaxLine,
 };
+use crate::accounting;
 
 #[derive(Deserialize)]
 pub struct SalesSearchParams {
@@ -62,7 +63,7 @@ pub async fn list_products(
     let rows = if let Some(search) = params.search {
         let pattern = format!("%{}%", search);
         sqlx::query(
-            "SELECT id, name, description, price_cents, stock, product_type 
+            "SELECT id, name, description, price_cents, cost_cents, stock, product_type, tax_code_id 
              FROM products 
              WHERE name LIKE $1 
                 OR description LIKE $2 
@@ -80,7 +81,9 @@ pub async fn list_products(
         .await
         .map_err(map_db_err)?
     } else {
-        sqlx::query("SELECT id, name, description, price_cents, stock, product_type FROM products")
+        sqlx::query(
+            "SELECT id, name, description, price_cents, cost_cents, stock, product_type, tax_code_id FROM products",
+        )
             .fetch_all(&state.db)
             .await
             .map_err(map_db_err)?
@@ -134,8 +137,10 @@ pub async fn create_product(
         name: input.name.clone(),
         description: input.description,
         price_cents: input.price_cents,
+        cost_cents: input.cost_cents.max(0),
         stock: initial_stock,
         product_type: input.product_type,
+        tax_code_id: input.tax_code_id,
 
         details: input.details.iter().map(|d| ProductDetails {
             product_id,
@@ -147,19 +152,29 @@ pub async fn create_product(
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
 
     sqlx::query(
-        "INSERT INTO products (id, name, description, price_cents, stock, product_type) VALUES ($1, $2, $3, $4, 0, $5)",
+        "INSERT INTO products (id, name, description, price_cents, cost_cents, stock, product_type, tax_code_id) \
+         VALUES ($1, $2, $3, $4, $5, 0, $6, $7)",
     )
     .bind(product.id)
     .bind(&product.name)
     .bind(&product.description)
     .bind(product.price_cents)
+    .bind(product.cost_cents)
     .bind(product.product_type.as_str())
+    .bind(product.tax_code_id)
     .execute(&mut *tx)
     .await
     .map_err(map_db_err)?;
 
     if initial_stock > 0 {
-        stock::add_stock(&mut tx, actor.location_id, product.id, initial_stock).await?;
+        stock::add_stock(
+            &mut tx,
+            actor.location_id,
+            product.id,
+            initial_stock,
+            product.cost_cents,
+        )
+        .await?;
         stock::record_movement(
             &mut tx,
             "initial",
@@ -168,7 +183,12 @@ pub async fn create_product(
             None,
             Some(actor.location_id),
             None,
-            &[(product.id, product.name.clone(), initial_stock)],
+            &[(
+                product.id,
+                product.name.clone(),
+                initial_stock,
+                initial_stock * product.cost_cents,
+            )],
         )
         .await?;
     }
@@ -204,7 +224,7 @@ pub async fn get_product(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Product>, StatusCode> {
     let row = sqlx::query(
-        "SELECT id, name, description, price_cents, stock, product_type FROM products WHERE id = $1",
+        "SELECT id, name, description, price_cents, cost_cents, stock, product_type, tax_code_id FROM products WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&state.db)
@@ -266,8 +286,10 @@ pub async fn update_product(
         name: input.name,
         description: input.description,
         price_cents: input.price_cents,
+        cost_cents: input.cost_cents.max(0),
         stock: if input.product_type == ProductType::Service { 0 } else { existing_stock },
         product_type: input.product_type,
+        tax_code_id: input.tax_code_id,
         details: input.details.iter().map(|d| ProductDetails {
             product_id: id,
             detail_name: d.detail_name.clone(),
@@ -278,13 +300,16 @@ pub async fn update_product(
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
 
     let result = sqlx::query(
-        "UPDATE products SET name = $1, description = $2, price_cents = $3, product_type = $4, stock = $5 WHERE id = $6",
+        "UPDATE products SET name = $1, description = $2, price_cents = $3, product_type = $4, \
+                stock = $5, cost_cents = $6, tax_code_id = $7 WHERE id = $8",
     )
     .bind(&product.name)
     .bind(&product.description)
     .bind(product.price_cents)
     .bind(product.product_type.as_str())
     .bind(product.stock)
+    .bind(product.cost_cents)
+    .bind(product.tax_code_id)
     .bind(product.id)
     .execute(&mut *tx)
     .await
@@ -636,7 +661,7 @@ pub async fn list_sales(
     State(state): State<AppState>,
     Query(params): Query<SalesSearchParams>,
 ) -> Result<Json<SalesItemsListResponse>, StatusCode> {
-    let mut query = "SELECT id, sale_id, product_id, customer_id, date_of_sale, quantity, discount, total_cents, total_resolved, note FROM sale_items".to_string();
+    let mut query = "SELECT id, sale_id, product_id, customer_id, date_of_sale, quantity, discount, total_cents, total_resolved, note FROM sale_items WHERE voided_at IS NULL".to_string();
     let mut args = Vec::new();
 
     let (start_date, end_date) = get_default_dates(params.start_date.clone(), params.end_date.clone());
@@ -674,7 +699,7 @@ pub async fn list_sales(
     
     // Calculate total for the period (DB side query usually better, but for small datasets iterating is fine too. User asked for DB query)
     // Let's run a separate COUNT/SUM query as requested.
-    let sum_query = "SELECT COALESCE(SUM(total_cents), 0)::bigint AS total FROM sale_items WHERE date(date_of_sale) >= $1::date AND date(date_of_sale) <= $2::date".to_string();
+    let sum_query = "SELECT COALESCE(SUM(total_cents), 0)::bigint AS total FROM sale_items WHERE voided_at IS NULL AND date(date_of_sale) >= $1::date AND date(date_of_sale) <= $2::date".to_string();
     
     let mut sql_sum_query = sqlx::query(&sum_query);
     for arg in &args {
@@ -717,6 +742,14 @@ pub async fn create_sale(
         note: input.note,
         product_name: None,
         price_per_item: None,
+        tax_code_id: None,
+        gross_cents: input.total_cents,
+        net_cents: input.total_cents,
+        tax_cents: 0,
+        unit_cost_cents: 0,
+        cost_total_cents: 0,
+        voided_at: None,
+        replaces_item_id: None,
     };
 
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
@@ -777,6 +810,9 @@ pub async fn create_sales_transaction(
     Extension(claims): Extension<Claims>,
     Json(input): Json<shared::models::SaleInput>,
 ) -> Result<(StatusCode, Json<shared::models::Sale>), StatusCode> {
+    if input.sale_items.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let is_admin = StaffRole::from_str(&claims.role)
         .map(|role| role.is_admin())
         .unwrap_or(false);
@@ -797,40 +833,13 @@ pub async fn create_sales_transaction(
         location_name: sale_actor.location_name.clone(),
     };
 
-    let sale_id = Uuid::new_v4();
-    let mut sale = shared::models::Sale {
-        id: sale_id,
-        customer_id: input.customer_id,
-        date_and_time: input.date_and_time,
-        sale_items: input.sale_items.iter().map(|item_input| shared::models::SaleItem {
-            id: Uuid::new_v4(),
-            sale_id: Some(sale_id),
-            product_id: item_input.product_id,
-            customer_id: item_input.customer_id,
-            date_of_sale: item_input.date_of_sale,
-            quantity: item_input.quantity,
-            discount: item_input.discount,
-            total_cents: item_input.total_cents,
-            total_resolved: item_input.total_resolved,
-            note: item_input.note.clone(),
-            product_name: None,
-            price_per_item: None,
-        }).collect(),
-        total_cents: input.total_cents,
-        discount: input.discount,
-        total_resolved: input.total_resolved,
-        sales_channel: input.sales_channel,
-        staff_responsible,
-        company_branch: sale_actor.location_name.clone(),
-        car_number: input.car_number,
-        receipt_number: input.receipt_number,
-        customer_name: None,
-        staff_name: None,
-    };
-
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
+    let settings = accounting::load_settings(&state.db).await.map_err(|(status, message)| {
+        eprintln!("accounting settings: {message}");
+        status
+    })?;
 
-    if !sale.receipt_number.is_empty() {
+    if !input.receipt_number.is_empty() {
         let existing = sqlx::query(
             "SELECT sales.*, \
                 NULLIF(TRIM(COALESCE(customers.first_name, '') || ' ' || COALESCE(customers.last_name, '')), '') AS customer_name, \
@@ -841,33 +850,53 @@ pub async fn create_sales_transaction(
              WHERE sales.location_id = $1 AND sales.receipt_number = $2",
         )
         .bind(sale_actor.location_id)
-        .bind(&sale.receipt_number)
+        .bind(&input.receipt_number)
         .fetch_optional(&mut *tx)
         .await
         .map_err(map_db_err)?;
         if let Some(row) = existing {
             let mut existing_sale = sale_from_row(&row)?;
             existing_sale.sale_items = fetch_sale_items(&mut tx, existing_sale.id).await?;
+            existing_sale.payments = fetch_payments_tx(&mut tx, existing_sale.id).await?;
+            existing_sale.taxes = fetch_sale_taxes_tx(&mut tx, existing_sale.id).await?;
             tx.commit().await.map_err(map_db_err)?;
             return Ok((StatusCode::CREATED, Json(existing_sale)));
         }
     }
 
+    let sale_date = input.date_and_time.date_naive();
+    let priced = price_sale(&mut tx, &input, settings.tax_enabled, sale_date).await?;
+    let settled = resolve_settlements(&input, priced.total_cents)?;
+
+    let sale_id = Uuid::new_v4();
+    let fiscal_year = sale_date.year();
+    let invoice_number =
+        accounting::next_document_number(&mut tx, sale_actor.location_id, fiscal_year, "invoice")
+            .await
+            .map_err(|(status, message)| {
+                eprintln!("invoice numbering: {message}");
+                status
+            })?;
+
     sqlx::query(
-        "INSERT INTO sales (id, customer_id, date_and_time, total_cents, discount, total_resolved, sales_channel, staff_responsible, company_branch, car_number, receipt_number, location_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        "INSERT INTO sales (id, customer_id, date_and_time, total_cents, discount, total_resolved, \
+                sales_channel, staff_responsible, company_branch, car_number, receipt_number, \
+                location_id, status, invoice_number) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'posted', $13)",
     )
-    .bind(sale.id)
-    .bind(sale.customer_id)
-    .bind(&sale.date_and_time)
-    .bind(sale.total_cents)
-    .bind(sale.discount)
-    .bind(sale.total_resolved)
-    .bind(sale.sales_channel.to_string())
-    .bind(sale.staff_responsible)
-    .bind(&sale.company_branch)
-    .bind(&sale.car_number)
-    .bind(&sale.receipt_number)
+    .bind(sale_id)
+    .bind(input.customer_id)
+    .bind(&input.date_and_time)
+    .bind(priced.total_cents)
+    .bind(priced.discount_cents)
+    .bind(settled.iter().map(|(_, amount)| amount).sum::<i64>())
+    .bind(input.sales_channel.to_string())
+    .bind(staff_responsible)
+    .bind(&sale_actor.location_name)
+    .bind(&input.car_number)
+    .bind(&input.receipt_number)
     .bind(sale_actor.location_id)
+    .bind(&invoice_number)
     .execute(&mut *tx)
     .await
     .map_err(map_db_err)?;
@@ -877,43 +906,334 @@ pub async fn create_sales_transaction(
         .iter()
         .map(|item| (item.product_id, item.quantity))
         .collect();
-    stock::apply_sale_stock(
+    let stock_result = stock::apply_sale_stock(
         &mut tx,
         sale_actor.location_id,
         &movement_actor,
-        &sale.receipt_number,
-        Some(sale.id),
+        &input.receipt_number,
+        Some(sale_id),
         &stock_items,
     )
     .await?;
 
-    for item in &sale.sale_items {
+    let mut allocated: HashMap<Uuid, (i64, i64)> = HashMap::new();
+    for line in &priced.lines {
+        let (quantity_done, cost_done) = allocated.get(&line.product_id).copied().unwrap_or((0, 0));
+        let (total_qty, total_cost) = stock_result
+            .line_costs
+            .get(&line.product_id)
+            .copied()
+            .unwrap_or((0, 0));
+        let quantity_done = quantity_done + line.quantity;
+        let cost_now = if quantity_done >= total_qty && total_qty > 0 {
+            total_cost
+        } else if total_qty > 0 {
+            (total_cost * quantity_done + total_qty / 2) / total_qty
+        } else {
+            0
+        };
+        let line_cost = cost_now - cost_done;
+        allocated.insert(line.product_id, (quantity_done, cost_now));
+        let unit_cost = if line.quantity > 0 {
+            line_cost / line.quantity
+        } else {
+            0
+        };
+
+        let item_id = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO sale_items (id, sale_id, product_id, customer_id, date_of_sale, quantity, discount, total_cents, total_resolved, note, product_name, price_per_item, location_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, (SELECT name FROM products WHERE id = $3), (SELECT price_cents FROM products WHERE id = $3), $11)",
+            "INSERT INTO sale_items \
+             (id, sale_id, product_id, customer_id, date_of_sale, quantity, discount, total_cents, \
+              total_resolved, note, product_name, price_per_item, location_id, tax_code_id, \
+              gross_cents, net_cents, tax_cents, unit_cost_cents, cost_total_cents) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
+                     (SELECT name FROM products WHERE id = $3), $11, $12, $13, $14, $15, $16, $17, $18)",
         )
-        .bind(item.id)
-        .bind(item.sale_id)
-        .bind(item.product_id)
-        .bind(item.customer_id)
-        .bind(&item.date_of_sale)
-        .bind(item.quantity)
-        .bind(item.discount)
-        .bind(item.total_cents)
-        .bind(item.total_resolved)
-        .bind(&item.note)
+        .bind(item_id)
+        .bind(sale_id)
+        .bind(line.product_id)
+        .bind(line.customer_id.or(input.customer_id))
+        .bind(&input.date_and_time)
+        .bind(line.quantity)
+        .bind(line.discount_cents)
+        .bind(line.gross_cents)
+        .bind(line.gross_cents)
+        .bind(&line.note)
+        .bind(line.unit_price_cents)
         .bind(sale_actor.location_id)
+        .bind(line.tax_code_id)
+        .bind(line.gross_cents)
+        .bind(line.net_cents)
+        .bind(line.tax_cents)
+        .bind(unit_cost)
+        .bind(line_cost)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_db_err)?;
+
+        for (component_name, account_code, amount) in &line.tax_parts {
+            if *amount == 0 {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO sale_item_taxes (id, sale_item_id, component_name, account_id, amount_cents) \
+                 VALUES ($1, $2, $3, (SELECT id FROM accounts WHERE code = $4), $5)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(item_id)
+            .bind(component_name)
+            .bind(account_code)
+            .bind(*amount)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_db_err)?;
+        }
+    }
+
+    for (method_code, amount) in &settled {
+        sqlx::query(
+            "INSERT INTO payments (id, sale_id, method_code, amount_cents, tendered_cents, change_cents, \
+                    location_id, staff_id) VALUES ($1, $2, $3, $4, $5, 0, $6, $7)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(sale_id)
+        .bind(method_code)
+        .bind(*amount)
+        .bind(*amount)
+        .bind(sale_actor.location_id)
+        .bind(performer.staff_id)
         .execute(&mut *tx)
         .await
         .map_err(map_db_err)?;
     }
 
+    if settings.posting_enabled {
+        accounting::post_sale_in_tx(&mut tx, sale_id, Some(performer.staff_id))
+            .await
+            .map_err(|(status, message)| {
+                eprintln!("posting sale {sale_id}: {message}");
+                status
+            })?;
+    }
+
+    let row = sqlx::query(
+        "SELECT sales.*, \
+                NULLIF(TRIM(COALESCE(customers.first_name, '') || ' ' || COALESCE(customers.last_name, '')), '') AS customer_name, \
+                NULLIF(TRIM(COALESCE(staff.first_name, '') || ' ' || COALESCE(staff.last_name, '')), '') AS staff_name \
+         FROM sales \
+         LEFT JOIN customers ON sales.customer_id = customers.id \
+         LEFT JOIN staff ON sales.staff_responsible = staff.id \
+         WHERE sales.id = $1",
+    )
+    .bind(sale_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(map_db_err)?;
+    let mut sale = sale_from_row(&row)?;
     sale.sale_items = fetch_sale_items(&mut tx, sale.id).await?;
+    sale.payments = fetch_payments_tx(&mut tx, sale.id).await?;
+    sale.taxes = fetch_sale_taxes_tx(&mut tx, sale.id).await?;
 
     tx.commit().await.map_err(map_db_err)?;
 
     Ok((StatusCode::CREATED, Json(sale)))
 }
 
+struct PricedLine {
+    product_id: Uuid,
+    customer_id: Option<Uuid>,
+    quantity: i64,
+    unit_price_cents: i64,
+    discount_cents: i64,
+    gross_cents: i64,
+    net_cents: i64,
+    tax_cents: i64,
+    tax_code_id: Option<Uuid>,
+    tax_parts: Vec<(String, String, i64)>,
+    note: Option<String>,
+}
+
+struct PricedSale {
+    lines: Vec<PricedLine>,
+    total_cents: i64,
+    discount_cents: i64,
+}
+
+/// Prices and taxes the basket on the server. Client-supplied totals are ignored so the
+/// document, the journal, and the receipt can never disagree.
+async fn price_sale(
+    tx: &mut Transaction<'_, Postgres>,
+    input: &shared::models::SaleInput,
+    tax_enabled: bool,
+    on_date: chrono::NaiveDate,
+) -> Result<PricedSale, StatusCode> {
+    let product_ids: Vec<Uuid> = input.sale_items.iter().map(|item| item.product_id).collect();
+    let rows = sqlx::query(
+        "SELECT id, price_cents, tax_code_id, product_type FROM products WHERE id = ANY($1)",
+    )
+    .bind(&product_ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    let mut catalogue: HashMap<Uuid, (i64, Option<Uuid>)> = HashMap::new();
+    for row in rows {
+        catalogue.insert(row.get("id"), (row.get("price_cents"), row.get("tax_code_id")));
+    }
+
+    let mut lines = Vec::with_capacity(input.sale_items.len());
+    let mut total_cents = 0i64;
+    let mut discount_cents = 0i64;
+    for item in &input.sale_items {
+        if item.quantity <= 0 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let (list_price, tax_code_id) = catalogue
+            .get(&item.product_id)
+            .copied()
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        let unit_price = item.unit_price_cents.unwrap_or(list_price).max(0);
+        let gross_before_discount = unit_price * item.quantity;
+        let discount = item.discount.clamp(0, gross_before_discount);
+        let gross = gross_before_discount - discount;
+
+        let mut tax_parts = Vec::new();
+        let (net, tax) = if tax_enabled {
+            let components = accounting::tax_components_for(tx, tax_code_id, on_date)
+                .await
+                .map_err(|(status, message)| {
+                    eprintln!("tax components: {message}");
+                    status
+                })?;
+            let breakdown = accounting::extract_tax(gross, &components);
+            for (component, amount) in &breakdown.parts {
+                tax_parts.push((
+                    component.name.clone(),
+                    component.account_code.clone(),
+                    *amount,
+                ));
+            }
+            (breakdown.net_cents, breakdown.tax_cents)
+        } else {
+            (gross, 0)
+        };
+
+        total_cents += gross;
+        discount_cents += discount;
+        lines.push(PricedLine {
+            product_id: item.product_id,
+            customer_id: item.customer_id,
+            quantity: item.quantity,
+            unit_price_cents: unit_price,
+            discount_cents: discount,
+            gross_cents: gross,
+            net_cents: net,
+            tax_cents: tax,
+            tax_code_id,
+            tax_parts,
+            note: item.note.clone(),
+        });
+    }
+
+    Ok(PricedSale {
+        lines,
+        total_cents,
+        discount_cents,
+    })
+}
+
+/// Resolves the tender into (payment method, amount applied). An empty tender means the
+/// sale was paid in full with cash, which is what the POS and mobile flows assume.
+fn resolve_settlements(
+    input: &shared::models::SaleInput,
+    total_cents: i64,
+) -> Result<Vec<(String, i64)>, StatusCode> {
+    if input.payments.is_empty() {
+        if total_cents == 0 {
+            return Ok(Vec::new());
+        }
+        return Ok(vec![("cash".to_string(), total_cents)]);
+    }
+    let mut settlements: Vec<(String, i64)> = Vec::new();
+    let mut applied = 0i64;
+    for payment in &input.payments {
+        if payment.amount_cents < 0 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if payment.amount_cents == 0 {
+            continue;
+        }
+        applied += payment.amount_cents;
+        match settlements.iter_mut().find(|(code, _)| *code == payment.method) {
+            Some(entry) => entry.1 += payment.amount_cents,
+            None => settlements.push((payment.method.clone(), payment.amount_cents)),
+        }
+    }
+    if applied > total_cents {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if settlements.is_empty() && total_cents > 0 {
+        settlements.push(("cash".to_string(), total_cents));
+    }
+    Ok(settlements)
+}
+
+async fn fetch_sale_taxes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    sale_id: Uuid,
+) -> Result<Vec<SaleTaxLine>, StatusCode> {
+    let rows = sqlx::query(
+        "SELECT t.component_name, SUM(t.amount_cents)::BIGINT AS amount \
+           FROM sale_item_taxes t JOIN sale_items i ON i.id = t.sale_item_id \
+          WHERE i.sale_id = $1 AND i.voided_at IS NULL \
+          GROUP BY t.component_name ORDER BY t.component_name",
+    )
+    .bind(sale_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| SaleTaxLine {
+            component_name: row.get("component_name"),
+            amount_cents: row.get("amount"),
+        })
+        .collect())
+}
+
+async fn fetch_payments_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    sale_id: Uuid,
+) -> Result<Vec<Payment>, StatusCode> {
+    let rows = sqlx::query(
+        "SELECT p.id, p.sale_id, p.method_code, COALESCE(m.name, p.method_code) AS method_name, \
+                p.amount_cents, NULLIF(p.reference, '') AS reference, p.staff_id, \
+                NULLIF(TRIM(COALESCE(s.first_name, '') || ' ' || COALESCE(s.last_name, '')), '') AS staff_name, \
+                p.reverses_payment_id, p.received_at \
+           FROM payments p \
+           LEFT JOIN payment_methods m ON m.code = p.method_code \
+           LEFT JOIN staff s ON s.id = p.staff_id \
+          WHERE p.sale_id = $1 ORDER BY p.received_at",
+    )
+    .bind(sale_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(map_db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| Payment {
+            id: row.get("id"),
+            sale_id: row.get("sale_id"),
+            method: row.get("method_code"),
+            method_name: row.get("method_name"),
+            amount_cents: row.get("amount_cents"),
+            reference: row.get("reference"),
+            received_by: row.get("staff_id"),
+            received_by_name: row.get("staff_name"),
+            reverses_payment_id: row.get("reverses_payment_id"),
+            created_at: row.get("received_at"),
+        })
+        .collect())
+}
 
 #[utoipa::path(
     get,
@@ -1051,21 +1371,14 @@ pub async fn get_sales_transaction(
     if !is_admin && sale.staff_responsible.to_string() != claims.sub {
         return Err(StatusCode::FORBIDDEN);
     }
+    let mut tx = state.db.begin().await.map_err(map_db_err)?;
+    sale.payments = fetch_payments_tx(&mut tx, sale.id).await?;
+    sale.taxes = fetch_sale_taxes_tx(&mut tx, sale.id).await?;
+    tx.commit().await.map_err(map_db_err)?;
 
-    // Fetch items
-    let items_rows = sqlx::query(
-        "SELECT sale_items.id, sale_items.sale_id, sale_items.product_id, sale_items.customer_id, sale_items.date_of_sale, sale_items.quantity, sale_items.discount, sale_items.total_cents, sale_items.total_resolved, sale_items.note, COALESCE(sale_items.product_name, products.name) as product_name, COALESCE(sale_items.price_per_item, products.price_cents) as price_per_item 
-         FROM sale_items 
-         LEFT JOIN products ON sale_items.product_id = products.id 
-         WHERE sale_id = $1"
-    )
-    .bind(sale.id)
-    .fetch_all(&state.db)
-    .await
-    .map_err(map_db_err)?;
-
-    let items = items_rows.into_iter().map(|r| sale_item_from_row(&r)).collect::<Result<Vec<_>, _>>()?;
-    sale.sale_items = items;
+    let mut tx = state.db.begin().await.map_err(map_db_err)?;
+    sale.sale_items = fetch_sale_items(&mut tx, sale.id).await?;
+    tx.commit().await.map_err(map_db_err)?;
 
     Ok(Json(sale))
 }
@@ -1105,7 +1418,10 @@ pub async fn get_today_sales(
     State(state): State<AppState>,
 ) -> Result<Json<shared::models::SalesStats>, StatusCode> {
     let row = sqlx::query(
-        "SELECT COALESCE(SUM(total_resolved), 0)::bigint AS total, COUNT(*) AS count FROM sale_items WHERE date(date_of_sale) = CURRENT_DATE",
+        "SELECT COALESCE(SUM(s.total_resolved), 0)::bigint AS total, COUNT(*) AS count \
+           FROM sale_items s LEFT JOIN sales ON sales.id = s.sale_id \
+          WHERE date(s.date_of_sale) = CURRENT_DATE AND s.voided_at IS NULL \
+            AND COALESCE(sales.status, 'posted') = 'posted'",
     )
     .fetch_one(&state.db)
     .await
@@ -1137,8 +1453,11 @@ pub async fn get_weekly_sales_stats(
     
     let rows = sqlx::query(
         "SELECT to_char(date(date_of_sale), 'YYYY-MM-DD') AS day, COALESCE(SUM(total_resolved), 0)::bigint AS total, COUNT(*) AS count 
-         FROM sale_items 
-         WHERE date(date_of_sale) >= $1 
+         FROM sale_items s
+         LEFT JOIN sales ON sales.id = s.sale_id
+         WHERE date(s.date_of_sale) >= $1
+           AND s.voided_at IS NULL
+           AND COALESCE(sales.status, 'posted') = 'posted'
          GROUP BY day 
          ORDER BY day ASC",
     )
@@ -1237,6 +1556,7 @@ pub async fn get_sales_by_staff(
         JOIN staff ON staff.id = sales.staff_responsible
         WHERE date(sales.date_and_time) >= $1::date
           AND date(sales.date_and_time) <= $2::date
+          AND sales.status = 'posted'
     "
     .to_string();
 
@@ -1298,7 +1618,10 @@ pub async fn get_top_products(
         SELECT p.name as product_name, COALESCE(SUM(s.total_resolved), 0)::bigint as total 
         FROM sale_items s
         JOIN products p ON s.product_id = p.id
+        LEFT JOIN sales ON sales.id = s.sale_id
         WHERE date(s.date_of_sale) >= $1::date AND date(s.date_of_sale) <= $2::date
+          AND s.voided_at IS NULL
+          AND COALESCE(sales.status, 'posted') = 'posted'
     ".to_string();
     
     let mut args = Vec::new();
@@ -1350,7 +1673,10 @@ pub async fn get_sales_by_product(
                COALESCE(SUM(s.total_resolved), 0)::bigint as total_amount
         FROM sale_items s
         JOIN products p ON s.product_id = p.id
+        LEFT JOIN sales ON sales.id = s.sale_id
         WHERE date(s.date_of_sale) >= $1::date AND date(s.date_of_sale) <= $2::date
+          AND s.voided_at IS NULL
+          AND COALESCE(sales.status, 'posted') = 'posted'
         GROUP BY p.name
         ORDER BY total_amount DESC
     ";
@@ -1392,10 +1718,18 @@ async fn fetch_sale_items(
     sale_id: Uuid,
 ) -> Result<Vec<SaleItem>, StatusCode> {
     let rows = sqlx::query(
-        "SELECT sale_items.id, sale_items.sale_id, sale_items.product_id, sale_items.customer_id, sale_items.date_of_sale, sale_items.quantity, sale_items.discount, sale_items.total_cents, sale_items.total_resolved, sale_items.note, COALESCE(sale_items.product_name, products.name) as product_name, COALESCE(sale_items.price_per_item, products.price_cents) as price_per_item \
+        "SELECT sale_items.id, sale_items.sale_id, sale_items.product_id, sale_items.customer_id, \
+                sale_items.date_of_sale, sale_items.quantity, sale_items.discount, \
+                sale_items.total_cents, sale_items.total_resolved, sale_items.note, \
+                COALESCE(sale_items.product_name, products.name) as product_name, \
+                COALESCE(sale_items.price_per_item, products.price_cents) as price_per_item, \
+                sale_items.tax_code_id, sale_items.gross_cents, sale_items.net_cents, \
+                sale_items.tax_cents, sale_items.unit_cost_cents, sale_items.cost_total_cents, \
+                sale_items.voided_at, sale_items.replaces_item_id \
          FROM sale_items \
          LEFT JOIN products ON sale_items.product_id = products.id \
-         WHERE sale_id = $1",
+         WHERE sale_id = $1 AND sale_items.voided_at IS NULL \
+         ORDER BY sale_items.id",
     )
     .bind(sale_id)
     .fetch_all(&mut **tx)
@@ -1423,10 +1757,11 @@ pub async fn update_sale(
 ) -> Result<Json<SaleItem>, StatusCode> {
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
     let existing = sqlx::query(
-        "SELECT sale_items.product_id, sale_items.quantity, sale_items.sale_id, sale_items.location_id, \
-                sales.staff_responsible, sales.receipt_number \
+        "SELECT sale_items.product_id, sale_items.quantity, sale_items.cost_total_cents, \
+                sale_items.sale_id, sale_items.location_id, sales.staff_responsible, \
+                sales.receipt_number, sales.journal_entry_id \
          FROM sale_items JOIN sales ON sales.id = sale_items.sale_id \
-         WHERE sale_items.id = $1 FOR UPDATE OF sale_items",
+         WHERE sale_items.id = $1 AND sale_items.voided_at IS NULL FOR UPDATE OF sale_items",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -1440,13 +1775,26 @@ pub async fn update_sale(
     if !is_admin && owner.to_string() != claims.sub {
         return Err(StatusCode::FORBIDDEN);
     }
+    // A posted document is frozen; correcting it means voiding and re-issuing.
+    if existing
+        .try_get::<Option<Uuid>, _>("journal_entry_id")
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return Err(StatusCode::CONFLICT);
+    }
     let sale_id: Uuid = existing
         .try_get("sale_id")
         .ok()
         .flatten()
         .ok_or(StatusCode::BAD_REQUEST)?;
     let location_id: Uuid = existing.get("location_id");
-    let old_item = (existing.get::<Uuid, _>("product_id"), existing.get::<i64, _>("quantity"));
+    let old_item = (
+        existing.get::<Uuid, _>("product_id"),
+        existing.get::<i64, _>("quantity"),
+        existing.get::<i64, _>("cost_total_cents"),
+    );
     let receipt: String = existing.get("receipt_number");
 
     let performer = stock::resolve_actor(&state.db, &claims).await?;
@@ -1472,24 +1820,109 @@ pub async fn update_sale(
     )
     .await?;
 
+    if input.quantity <= 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let catalogue = sqlx::query(
+        "SELECT price_cents, tax_code_id FROM products WHERE id = $1",
+    )
+    .bind(input.product_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(map_db_err)?
+    .ok_or(StatusCode::BAD_REQUEST)?;
+    let settings = accounting::load_settings(&state.db).await.map_err(|(status, _)| status)?;
+    let list_price: i64 = catalogue.get("price_cents");
+    let tax_code_id: Option<Uuid> = catalogue.get("tax_code_id");
+    let unit_price = input.unit_price_cents.unwrap_or(list_price).max(0);
+    let gross_before_discount = unit_price * input.quantity;
+    let discount = input.discount.clamp(0, gross_before_discount);
+    let gross = gross_before_discount - discount;
+    let (net, tax, tax_parts) = if settings.tax_enabled {
+        let components = accounting::tax_components_for(&mut tx, tax_code_id, input.date_of_sale.date_naive())
+            .await
+            .map_err(|(status, _)| status)?;
+        let breakdown = accounting::extract_tax(gross, &components);
+        let parts: Vec<(String, String, i64)> = breakdown
+            .parts
+            .iter()
+            .map(|(component, amount)| {
+                (
+                    component.name.clone(),
+                    component.account_code.clone(),
+                    *amount,
+                )
+            })
+            .collect();
+        (breakdown.net_cents, breakdown.tax_cents, parts)
+    } else {
+        (gross, 0, Vec::new())
+    };
+
+    let cost_total = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(SUM(cost_total_cents), 0)::BIGINT FROM sale_items \
+          WHERE sale_id = $1 AND product_id = $2 AND id <> $3 AND voided_at IS NULL",
+    )
+    .bind(sale_id)
+    .bind(input.product_id)
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(map_db_err)?;
+    let _ = (cost_total, old_item);
+
     let result = sqlx::query(
-        "UPDATE sale_items SET product_id = $1, customer_id = $2, date_of_sale = $3, quantity = $4, discount = $5, total_cents = $6, total_resolved = $7, note = $8, product_name = (SELECT name FROM products WHERE id = $1), price_per_item = (SELECT price_cents FROM products WHERE id = $1) WHERE id = $9",
+        "UPDATE sale_items SET product_id = $1, customer_id = $2, date_of_sale = $3, quantity = $4, \
+                discount = $5, total_cents = $6, total_resolved = $7, note = $8, \
+                product_name = (SELECT name FROM products WHERE id = $1), \
+                price_per_item = $10, tax_code_id = $11, gross_cents = $6, net_cents = $12, \
+                tax_cents = $13, unit_cost_cents = $14, cost_total_cents = $15 \
+         WHERE id = $9",
     )
     .bind(input.product_id)
     .bind(input.customer_id)
     .bind(&input.date_of_sale)
     .bind(input.quantity)
-    .bind(input.discount)
-    .bind(input.total_cents)
-    .bind(input.total_resolved)
+    .bind(discount)
+    .bind(gross)
+    .bind(gross)
     .bind(&input.note)
     .bind(id)
+    .bind(unit_price)
+    .bind(tax_code_id)
+    .bind(net)
+    .bind(tax)
+    .bind(0i64)
+    .bind(0i64)
     .execute(&mut *tx)
     .await
     .map_err(map_db_err)?;
 
     if result.rows_affected() == 0 {
         return Err(StatusCode::NOT_FOUND);
+    }
+
+    sqlx::query("DELETE FROM sale_item_taxes WHERE sale_item_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_db_err)?;
+    for (component_name, account_code, amount) in &tax_parts {
+        if *amount == 0 {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO sale_item_taxes (id, sale_item_id, component_name, account_id, amount_cents) \
+             VALUES ($1, $2, $3, (SELECT id FROM accounts WHERE code = $4), $5)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(id)
+        .bind(component_name)
+        .bind(account_code)
+        .bind(*amount)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_db_err)?;
     }
     recompute_sale_totals(&mut tx, sale_id).await?;
 
@@ -1519,10 +1952,11 @@ pub async fn delete_sale(
 ) -> Result<StatusCode, StatusCode> {
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
     let existing = sqlx::query(
-        "SELECT sale_items.product_id, sale_items.quantity, sale_items.sale_id, sale_items.location_id, \
-                sales.staff_responsible, sales.receipt_number \
+        "SELECT sale_items.product_id, sale_items.quantity, sale_items.cost_total_cents, \
+                sale_items.sale_id, sale_items.location_id, sales.staff_responsible, \
+                sales.receipt_number, sales.journal_entry_id \
          FROM sale_items JOIN sales ON sales.id = sale_items.sale_id \
-         WHERE sale_items.id = $1 FOR UPDATE OF sale_items",
+         WHERE sale_items.id = $1 AND sale_items.voided_at IS NULL FOR UPDATE OF sale_items",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -1536,13 +1970,25 @@ pub async fn delete_sale(
     if !is_admin && owner.to_string() != claims.sub {
         return Err(StatusCode::FORBIDDEN);
     }
+    if existing
+        .try_get::<Option<Uuid>, _>("journal_entry_id")
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return Err(StatusCode::CONFLICT);
+    }
     let sale_id: Uuid = existing
         .try_get("sale_id")
         .ok()
         .flatten()
         .ok_or(StatusCode::BAD_REQUEST)?;
     let location_id: Uuid = existing.get("location_id");
-    let item = (existing.get::<Uuid, _>("product_id"), existing.get::<i64, _>("quantity"));
+    let item = (
+        existing.get::<Uuid, _>("product_id"),
+        existing.get::<i64, _>("quantity"),
+        existing.get::<i64, _>("cost_total_cents"),
+    );
     let performer = stock::resolve_actor(&state.db, &claims).await?;
     let actor = stock::ActorContext {
         staff_id: performer.staff_id,
@@ -1560,11 +2006,13 @@ pub async fn delete_sale(
     )
     .await?;
 
-    sqlx::query("DELETE FROM sale_items WHERE id = $1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_db_err)?;
+    sqlx::query(
+        "UPDATE sale_items SET voided_at = now(), voided_reason = 'Removed before posting' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(map_db_err)?;
     recompute_sale_totals(&mut tx, sale_id).await?;
     tx.commit().await.map_err(map_db_err)?;
 
@@ -1577,9 +2025,9 @@ async fn recompute_sale_totals(
 ) -> Result<(), StatusCode> {
     sqlx::query(
         "UPDATE sales SET \
-            total_cents = COALESCE((SELECT SUM(total_cents) FROM sale_items WHERE sale_id = $1), 0), \
-            discount = COALESCE((SELECT SUM(discount) FROM sale_items WHERE sale_id = $1), 0), \
-            total_resolved = COALESCE((SELECT SUM(total_resolved) FROM sale_items WHERE sale_id = $1), 0) \
+            total_cents = COALESCE((SELECT SUM(gross_cents) FROM sale_items WHERE sale_id = $1 AND voided_at IS NULL), 0), \
+            discount = COALESCE((SELECT SUM(discount) FROM sale_items WHERE sale_id = $1 AND voided_at IS NULL), 0), \
+            total_resolved = COALESCE((SELECT SUM(total_resolved) FROM sale_items WHERE sale_id = $1 AND voided_at IS NULL), 0) \
          WHERE id = $1",
     )
     .bind(sale_id)
@@ -1617,14 +2065,23 @@ pub async fn void_sales_transaction(
         .map_err(map_db_err)?
         .ok_or(StatusCode::NOT_FOUND)?;
     let location_id: Uuid = sale.get("location_id");
-    let item_rows = sqlx::query("SELECT product_id, quantity FROM sale_items WHERE sale_id = $1")
-        .bind(id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(map_db_err)?;
-    let items: Vec<(Uuid, i64)> = item_rows
+    let item_rows = sqlx::query(
+        "SELECT product_id, quantity, cost_total_cents FROM sale_items \
+          WHERE sale_id = $1 AND voided_at IS NULL",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(map_db_err)?;
+    let items: Vec<(Uuid, i64, i64)> = item_rows
         .into_iter()
-        .map(|row| (row.get("product_id"), row.get("quantity")))
+        .map(|row| {
+            (
+                row.get("product_id"),
+                row.get("quantity"),
+                row.get("cost_total_cents"),
+            )
+        })
         .collect();
     let actor = stock::ActorContext {
         staff_id: performer.staff_id,
@@ -1632,24 +2089,49 @@ pub async fn void_sales_transaction(
         location_id,
         location_name: performer.location_name,
     };
-    stock::restore_sale_stock(
-        &mut tx,
-        location_id,
-        &actor,
-        id,
-        &items,
-        input.reason.trim(),
-    )
-    .await?;
-    sqlx::query("DELETE FROM sales WHERE id = $1")
-        .bind(id)
-        .execute(&mut *tx)
+    stock::restore_sale_stock(&mut tx, location_id, &actor, id, &items, input.reason.trim())
+        .await?;
+
+    // Reverse the ledger and the tender, then freeze the document. Nothing is deleted, so
+    // the audit trail survives.
+    accounting::reverse_sale_in_tx(&mut tx, id, input.reason.trim(), Some(performer.staff_id))
         .await
-        .map_err(map_db_err)?;
+        .map_err(|(status, message)| {
+            eprintln!("reversing sale {id}: {message}");
+            status
+        })?;
+    sqlx::query(
+        "INSERT INTO payments (id, sale_id, method_code, amount_cents, tendered_cents, change_cents, \
+                location_id, staff_id, reverses_payment_id) \
+         SELECT gen_random_uuid(), p.sale_id, p.method_code, -p.amount_cents, 0, 0, \
+                p.location_id, p.staff_id, p.id \
+           FROM payments p \
+          WHERE p.sale_id = $1 AND p.amount_cents > 0 \
+            AND NOT EXISTS (SELECT 1 FROM payments r WHERE r.reverses_payment_id = p.id)",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(map_db_err)?;
+
+    let result = sqlx::query(
+        "UPDATE sales SET status = 'voided', voided_at = now(), voided_by = $2, void_reason = $3 \
+          WHERE id = $1 AND status = 'posted'",
+    )
+    .bind(id)
+    .bind(performer.staff_id)
+    .bind(input.reason.trim())
+    .execute(&mut *tx)
+    .await
+    .map_err(map_db_err)?;
+    if result.rows_affected() == 0 {
+        return Err(StatusCode::CONFLICT);
+    }
     tx.commit().await.map_err(map_db_err)?;
 
     Ok(StatusCode::NO_CONTENT)
 }
+
 
 
 pub const DEFAULT_BUSINESS_NAME: &str = "Myvlon Supermarket Chain";
@@ -1675,7 +2157,8 @@ fn normalized_farewell(value: &str) -> String {
 
 async fn load_business_settings(pool: &sqlx::PgPool) -> Result<BusinessSettings, StatusCode> {
     let row = sqlx::query(
-        "SELECT business_name, receipt_farewell_message FROM business_settings WHERE id = TRUE",
+        "SELECT business_name, receipt_farewell_message, tin, vat_number, address, phone, email, \
+                timezone, tax_enabled, tax_enabled_from FROM business_settings WHERE id = TRUE",
     )
     .fetch_optional(pool)
     .await
@@ -1687,11 +2170,20 @@ async fn load_business_settings(pool: &sqlx::PgPool) -> Result<BusinessSettings,
             receipt_farewell_message: normalized_farewell(
                 &row.get::<String, _>("receipt_farewell_message"),
             ),
+            tin: row.try_get("tin").unwrap_or_default(),
+            vat_number: row.try_get("vat_number").unwrap_or_default(),
+            address: row.try_get("address").unwrap_or_default(),
+            phone: row.try_get("phone").unwrap_or_default(),
+            email: row.try_get("email").unwrap_or_default(),
+            timezone: row
+                .try_get::<String, _>("timezone")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "Africa/Accra".to_string()),
+            tax_enabled: row.try_get("tax_enabled").unwrap_or(false),
+            tax_enabled_from: row.try_get("tax_enabled_from").unwrap_or(None),
         },
-        None => BusinessSettings {
-            business_name: DEFAULT_BUSINESS_NAME.to_string(),
-            receipt_farewell_message: DEFAULT_RECEIPT_FAREWELL_MESSAGE.to_string(),
-        },
+        None => BusinessSettings::default(),
     })
 }
 
@@ -1720,25 +2212,74 @@ pub async fn update_business_settings(
     State(state): State<AppState>,
     Json(input): Json<BusinessSettings>,
 ) -> Result<Json<BusinessSettings>, StatusCode> {
+    let existing = load_business_settings(&state.db).await?;
+    let tax_enabled = input.tax_enabled || existing.tax_enabled;
+    let tax_enabled_from = if tax_enabled {
+        existing.tax_enabled_from.or(Some(chrono::Utc::now().date_naive()))
+    } else {
+        None
+    };
+    if tax_enabled && !existing.tax_enabled {
+        // Turning VAT on changes what customers see on a receipt, so the registration
+        // details have to be in place first.
+        if input.tin.trim().is_empty() || input.vat_number.trim().is_empty() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+    if !tax_enabled && input.tax_enabled {
+        return Err(StatusCode::CONFLICT);
+    }
     let settings = BusinessSettings {
         business_name: normalized_business_name(&input.business_name),
         receipt_farewell_message: normalized_farewell(&input.receipt_farewell_message),
+        tin: input.tin.trim().to_string(),
+        vat_number: input.vat_number.trim().to_string(),
+        address: input.address.trim().to_string(),
+        phone: input.phone.trim().to_string(),
+        email: input.email.trim().to_string(),
+        timezone: if input.timezone.trim().is_empty() {
+            "Africa/Accra".to_string()
+        } else {
+            input.timezone.trim().to_string()
+        },
+        tax_enabled,
+        tax_enabled_from,
     };
     sqlx::query(
-        "INSERT INTO business_settings (id, business_name, receipt_farewell_message, updated_at) \
-         VALUES (TRUE, $1, $2, now()) \
+        "INSERT INTO business_settings \
+         (id, business_name, receipt_farewell_message, tin, vat_number, address, phone, email, \
+          timezone, tax_enabled, tax_enabled_from, tax_enabled_updated_at, updated_at) \
+         VALUES (TRUE, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), now()) \
          ON CONFLICT (id) DO UPDATE SET \
              business_name = EXCLUDED.business_name, \
              receipt_farewell_message = EXCLUDED.receipt_farewell_message, \
+             tin = EXCLUDED.tin, \
+             vat_number = EXCLUDED.vat_number, \
+             address = EXCLUDED.address, \
+             phone = EXCLUDED.phone, \
+             email = EXCLUDED.email, \
+             timezone = EXCLUDED.timezone, \
+             tax_enabled = EXCLUDED.tax_enabled, \
+             tax_enabled_from = COALESCE(business_settings.tax_enabled_from, EXCLUDED.tax_enabled_from), \
+             tax_enabled_updated_at = CASE WHEN business_settings.tax_enabled IS DISTINCT FROM EXCLUDED.tax_enabled \
+                                           THEN now() ELSE business_settings.tax_enabled_updated_at END, \
              updated_at = now()",
     )
     .bind(&settings.business_name)
     .bind(&settings.receipt_farewell_message)
+    .bind(&settings.tin)
+    .bind(&settings.vat_number)
+    .bind(&settings.address)
+    .bind(&settings.phone)
+    .bind(&settings.email)
+    .bind(&settings.timezone)
+    .bind(settings.tax_enabled)
+    .bind(settings.tax_enabled_from)
     .execute(&state.db)
     .await
     .map_err(map_db_err)?;
 
-    Ok(Json(settings))
+    Ok(Json(load_business_settings(&state.db).await?))
 }
 
 #[derive(serde::Deserialize, utoipa::ToSchema)]
@@ -1959,7 +2500,9 @@ pub async fn get_staff_transactions(
 
     let (start_date, end_date) = get_default_dates(params.start_date, params.end_date);
 
-    let mut query = "SELECT * FROM sales WHERE staff_responsible = $1 AND date(date_and_time) >= $2::date AND date(date_and_time) <= $3::date".to_string();
+    let mut query = "SELECT * FROM sales WHERE staff_responsible = $1 \
+        AND date(date_and_time) >= $2::date AND date(date_and_time) <= $3::date \
+        AND status = 'posted'".to_string();
     
     query.push_str(" ORDER BY date_and_time DESC, id DESC");
 
@@ -2118,8 +2661,10 @@ fn product_from_row(row: &PgRow) -> Result<Product, StatusCode> {
         name: row.get("name"),
         description: row.get("description"),
         price_cents: row.get("price_cents"),
+        cost_cents: row.try_get("cost_cents").unwrap_or(0),
         stock: row.get("stock"),
         product_type,
+        tax_code_id: row.try_get("tax_code_id").unwrap_or(None),
         details: vec![],
     })
 }
@@ -2151,6 +2696,14 @@ fn sale_item_from_row(row: &PgRow) -> Result<SaleItem, StatusCode> {
         note: row.get("note"),
         product_name: row.try_get("product_name").ok(),
         price_per_item: row.try_get("price_per_item").ok(),
+        tax_code_id: row.try_get("tax_code_id").unwrap_or(None),
+        gross_cents: row.try_get("gross_cents").unwrap_or(0),
+        net_cents: row.try_get("net_cents").unwrap_or(0),
+        tax_cents: row.try_get("tax_cents").unwrap_or(0),
+        unit_cost_cents: row.try_get("unit_cost_cents").unwrap_or(0),
+        cost_total_cents: row.try_get("cost_total_cents").unwrap_or(0),
+        voided_at: row.try_get("voided_at").unwrap_or(None),
+        replaces_item_id: row.try_get("replaces_item_id").unwrap_or(None),
     })
 }
 
@@ -2173,6 +2726,15 @@ fn sale_from_row(row: &PgRow) -> Result<Sale, StatusCode> {
         receipt_number: row.get("receipt_number"),
         customer_name: row.try_get("customer_name").unwrap_or(None),
         staff_name: row.try_get("staff_name").unwrap_or(None),
+        status: row
+            .try_get::<String, _>("status")
+            .ok()
+            .and_then(|value| SaleStatus::from_str(&value).ok())
+            .unwrap_or_default(),
+        invoice_number: row.try_get("invoice_number").ok().flatten().unwrap_or_default(),
+        journal_entry_id: row.try_get("journal_entry_id").unwrap_or(None),
+        payments: Vec::new(),
+        taxes: Vec::new(),
     })
 }
 

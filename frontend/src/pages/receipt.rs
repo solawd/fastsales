@@ -17,6 +17,7 @@ pub fn ReceiptPage() -> impl IntoView {
     let (business_settings, set_business_settings) = create_signal(BusinessSettings {
         business_name: DEFAULT_BUSINESS_NAME.to_string(),
         receipt_farewell_message: DEFAULT_RECEIPT_FAREWELL_MESSAGE.to_string(),
+        ..BusinessSettings::default()
     });
     let (error, set_error) = create_signal(Option::<String>::None);
 
@@ -143,7 +144,14 @@ pub fn ReceiptPage() -> impl IntoView {
                     let branch = s.company_branch.clone();
                     let channel = s.sales_channel.to_string();
                     let discount = s.discount;
-                    let total = s.total_resolved;
+                    let total = s.total_cents;
+                    let paid = s.total_resolved;
+                    let invoice_number = s.invoice_number.clone();
+                    let tax_total: i64 = s.sale_items.iter().map(|item| item.tax_cents).sum();
+                    let net_total: i64 = s.sale_items.iter().map(|item| item.net_cents).sum();
+                    let taxes = s.taxes.clone();
+                    let payments = s.payments.clone();
+                    let is_voided = s.status == shared::models::SaleStatus::Voided;
                     let items = s.sale_items.clone();
 
                     view! {
@@ -153,6 +161,28 @@ pub fn ReceiptPage() -> impl IntoView {
                                     {move || business_settings.get().business_name}
                                 </div>
                                 <div style="font-size: 0.75rem; color: #555;">{branch.clone()}</div>
+                                {move || {
+                                    let settings = business_settings.get();
+                                    let mut lines: Vec<String> = Vec::new();
+                                    if !settings.address.trim().is_empty() {
+                                        lines.push(settings.address.clone());
+                                    }
+                                    let contact = format!("{} {}", settings.phone, settings.email);
+                                    if !contact.trim().is_empty() {
+                                        lines.push(contact.trim().to_string());
+                                    }
+                                    if settings.tax_enabled {
+                                        if !settings.tin.trim().is_empty() {
+                                            lines.push(format!("TIN: {}", settings.tin));
+                                        }
+                                        if !settings.vat_number.trim().is_empty() {
+                                            lines.push(format!("VAT No: {}", settings.vat_number));
+                                        }
+                                    }
+                                    lines.into_iter().map(|line| view! {
+                                        <div style="font-size: 0.7rem; color: #555;">{line}</div>
+                                    }).collect_view()
+                                }}
                             </div>
 
                             <div style="border-top: 1px dashed #999; border-bottom: 1px dashed #999; padding: 0.5rem 0; font-size: 0.75rem; display: flex; flex-direction: column; gap: 0.2rem;">
@@ -161,6 +191,12 @@ pub fn ReceiptPage() -> impl IntoView {
                                 <div style="display: flex; justify-content: space-between;"><span>"Served by"</span><span>{cashier}</span></div>
                                 <div style="display: flex; justify-content: space-between;"><span>"Customer"</span><span>{customer}</span></div>
                                 <div style="display: flex; justify-content: space-between;"><span>"Channel"</span><span>{channel}</span></div>
+                                {(!invoice_number.is_empty()).then(|| view! {
+                                    <div style="display: flex; justify-content: space-between;"><span>"Invoice #"</span><span style="font-weight: 700;">{invoice_number.clone()}</span></div>
+                                })}
+                                {is_voided.then(|| view! {
+                                    <div style="text-align: center; font-weight: 700; color: #b91c1c; padding-top: 0.25rem;">"*** VOIDED ***"</div>
+                                })}
                             </div>
 
                             <table style="width: 100%; border-collapse: collapse; margin: 0.6rem 0; font-size: 0.75rem;">
@@ -194,7 +230,35 @@ pub fn ReceiptPage() -> impl IntoView {
                             <div style="border-top: 1px dashed #999; padding-top: 0.5rem; font-size: 0.8rem; display: flex; flex-direction: column; gap: 0.25rem;">
                                 <div style="display: flex; justify-content: space-between;"><span>"Subtotal"</span><span>{move || format!("{} {:.2}", CURRENCY, subtotal() as f64 / 100.0)}</span></div>
                                 <div style="display: flex; justify-content: space-between;"><span>"Discount"</span><span>{format!("{} {:.2}", CURRENCY, discount as f64 / 100.0)}</span></div>
+                                {(tax_total > 0).then(|| view! {
+                                    <>
+                                        <div style="display: flex; justify-content: space-between;"><span>"Taxable value"</span><span>{format!("{} {:.2}", CURRENCY, net_total as f64 / 100.0)}</span></div>
+                                        {taxes.iter().map(|tax| {
+                                            let label = tax.component_name.clone();
+                                            let amount = tax.amount_cents as f64 / 100.0;
+                                            view! {
+                                                <div style="display: flex; justify-content: space-between;">
+                                                    <span>{label}</span><span>{format!("{} {:.2}", CURRENCY, amount)}</span>
+                                                </div>
+                                            }
+                                        }).collect_view()}
+                                    </>
+                                })}
                                 <div style="display: flex; justify-content: space-between; font-size: 1rem; font-weight: 700; margin-top: 0.25rem;"><span>"TOTAL"</span><span>{format!("{} {:.2}", CURRENCY, total as f64 / 100.0)}</span></div>
+                                {payments.iter().map(|payment| {
+                                    let label = payment.method_name.clone();
+                                    let amount = payment.amount_cents as f64 / 100.0;
+                                    view! {
+                                        <div style="display: flex; justify-content: space-between;">
+                                            <span>{label}</span><span>{format!("{} {:.2}", CURRENCY, amount)}</span>
+                                        </div>
+                                    }
+                                }).collect_view()}
+                                {(paid < total).then(|| view! {
+                                    <div style="display: flex; justify-content: space-between; color: #b45309;">
+                                        <span>"Balance due"</span><span>{format!("{} {:.2}", CURRENCY, (total - paid) as f64 / 100.0)}</span>
+                                    </div>
+                                })}
                             </div>
 
                             <div style="text-align: center; margin-top: 1rem; font-size: 0.75rem; color: #555;">

@@ -1,3 +1,4 @@
+use chrono::NaiveDate;
 use leptos::*;
 use shared::models::BusinessSettings;
 
@@ -16,6 +17,14 @@ pub fn SettingsPage() -> impl IntoView {
     let (saving, set_saving) = create_signal(false);
     let (message, set_message) = create_signal(Option::<String>::None);
     let (error, set_error) = create_signal(Option::<String>::None);
+    let (tin, set_tin) = create_signal(String::new());
+    let (vat_number, set_vat_number) = create_signal(String::new());
+    let (address, set_address) = create_signal(String::new());
+    let (phone, set_phone) = create_signal(String::new());
+    let (email, set_email) = create_signal(String::new());
+    let (timezone, set_timezone) = create_signal("Africa/Accra".to_string());
+    let (tax_enabled, set_tax_enabled) = create_signal(false);
+    let (tax_enabled_from, set_tax_enabled_from) = create_signal(Option::<NaiveDate>::None);
 
     create_effect(move |_| {
         #[cfg(target_arch = "wasm32")]
@@ -34,6 +43,14 @@ pub fn SettingsPage() -> impl IntoView {
                 if let Ok(settings) = res.json::<BusinessSettings>().await {
                     set_business_name.set(settings.business_name);
                     set_farewell.set(settings.receipt_farewell_message);
+                    set_tin.set(settings.tin);
+                    set_vat_number.set(settings.vat_number);
+                    set_address.set(settings.address);
+                    set_phone.set(settings.phone);
+                    set_email.set(settings.email);
+                    set_timezone.set(settings.timezone);
+                    set_tax_enabled.set(settings.tax_enabled);
+                    set_tax_enabled_from.set(settings.tax_enabled_from);
                 }
             }
             set_loading.set(false);
@@ -44,6 +61,14 @@ pub fn SettingsPage() -> impl IntoView {
         let input = BusinessSettings {
             business_name: business_name.get(),
             receipt_farewell_message: farewell.get(),
+            tin: tin.get(),
+            vat_number: vat_number.get(),
+            address: address.get(),
+            phone: phone.get(),
+            email: email.get(),
+            timezone: timezone.get(),
+            tax_enabled: tax_enabled.get(),
+            tax_enabled_from: tax_enabled_from.get(),
         };
         #[cfg(target_arch = "wasm32")]
         spawn_local(async move {
@@ -68,6 +93,14 @@ pub fn SettingsPage() -> impl IntoView {
                     if let Ok(settings) = res.json::<BusinessSettings>().await {
                         set_business_name.set(settings.business_name);
                         set_farewell.set(settings.receipt_farewell_message);
+                        set_tin.set(settings.tin);
+                        set_vat_number.set(settings.vat_number);
+                        set_address.set(settings.address);
+                        set_phone.set(settings.phone);
+                        set_email.set(settings.email);
+                        set_timezone.set(settings.timezone);
+                        set_tax_enabled.set(settings.tax_enabled);
+                        set_tax_enabled_from.set(settings.tax_enabled_from);
                     }
                     set_message.set(Some("Settings saved. New receipts will use these values.".to_string()));
                 }
@@ -136,6 +169,88 @@ pub fn SettingsPage() -> impl IntoView {
                     <span style="font-size: 0.85rem; color: var(--text-muted);">
                         {format!("Printed at the bottom of the receipt. Default: {}", DEFAULT_RECEIPT_FAREWELL_MESSAGE)}
                     </span>
+                </div>
+
+                <div style=field_style>
+                    <label style="font-weight: 500;">"Taxation"</label>
+                    <label style="display: flex; align-items: center; gap: 0.5rem; font-size: 0.95rem;">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || tax_enabled.get()
+                            on:change=move |ev| set_tax_enabled.set(event_target_checked(&ev))
+                        />
+                        "Enable Taxation"
+                    </label>
+                    <span style="font-size: 0.85rem; color: var(--text-muted);">
+                        "When enabled, sales are broken down into net revenue and the configured levies. Enabling requires a TIN and VAT number; it cannot be switched off again once enabled, so a VAT-registered period is never restated."
+                    </span>
+                    <Show when=move || tax_enabled_from.get().is_some()>
+                        <span style="font-size: 0.85rem; color: var(--text-muted);">
+                            {move || format!("Taxes have been applied since {}.", tax_enabled_from.get().map(|date| date.to_string()).unwrap_or_default())}
+                        </span>
+                    </Show>
+                </div>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem;">
+                    <div style=field_style>
+                        <label style="font-weight: 500;">"TIN"</label>
+                        <input
+                            type="text"
+                            style=input_style
+                            prop:value=move || tin.get()
+                            on:input=move |ev| set_tin.set(event_target_value(&ev))
+                        />
+                    </div>
+                    <div style=field_style>
+                        <label style="font-weight: 500;">"VAT Number"</label>
+                        <input
+                            type="text"
+                            style=input_style
+                            prop:value=move || vat_number.get()
+                            on:input=move |ev| set_vat_number.set(event_target_value(&ev))
+                        />
+                    </div>
+                    <div style=field_style>
+                        <label style="font-weight: 500;">"Phone"</label>
+                        <input
+                            type="text"
+                            style=input_style
+                            prop:value=move || phone.get()
+                            on:input=move |ev| set_phone.set(event_target_value(&ev))
+                        />
+                    </div>
+                    <div style=field_style>
+                        <label style="font-weight: 500;">"Email"</label>
+                        <input
+                            type="text"
+                            style=input_style
+                            prop:value=move || email.get()
+                            on:input=move |ev| set_email.set(event_target_value(&ev))
+                        />
+                    </div>
+                    <div style=field_style>
+                        <label style="font-weight: 500;">"Timezone"</label>
+                        <input
+                            type="text"
+                            style=input_style
+                            placeholder="Africa/Accra"
+                            prop:value=move || timezone.get()
+                            on:input=move |ev| set_timezone.set(event_target_value(&ev))
+                        />
+                        <span style="font-size: 0.85rem; color: var(--text-muted);">
+                            "Sales post to the ledger on the local date."
+                        </span>
+                    </div>
+                </div>
+
+                <div style=field_style>
+                    <label style="font-weight: 500;">"Address"</label>
+                    <textarea
+                        rows="2"
+                        style=input_style
+                        prop:value=move || address.get()
+                        on:input=move |ev| set_address.set(event_target_value(&ev))
+                    ></textarea>
                 </div>
 
                 <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">

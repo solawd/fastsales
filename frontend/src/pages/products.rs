@@ -1,6 +1,6 @@
 use leptos::*;
 use leptos_router::*;
-use shared::models::{Product, ProductInput, ProductType, ProductDetailsInput};
+use shared::models::{Product, ProductInput, ProductType, ProductDetailsInput, TaxCode};
 use uuid::Uuid;
 
 #[cfg(target_arch = "wasm32")]
@@ -173,6 +173,9 @@ pub fn ProductEditPage() -> impl IntoView {
     let (name, set_name) = create_signal(String::new());
     let (description, set_description) = create_signal(String::new());
     let (price, set_price) = create_signal(0.0);
+    let (cost, set_cost) = create_signal(0.0);
+    let (tax_code_id, set_tax_code_id) = create_signal(Option::<Uuid>::None);
+    let (tax_codes, set_tax_codes) = create_signal(Vec::<TaxCode>::new());
     let (stock, set_stock) = create_signal(0);
     let (prod_type, set_prod_type) = create_signal("physical_good".to_string());
     
@@ -183,6 +186,27 @@ pub fn ProductEditPage() -> impl IntoView {
     
     #[allow(unused_variables)]
     let _navigate = use_navigate();
+
+    #[allow(unused_variables)]
+    let fetch_tax_codes = move || {
+        #[cfg(target_arch = "wasm32")]
+        spawn_local(async move {
+            let token = web_sys::window()
+                .and_then(|window| window.local_storage().ok().flatten())
+                .and_then(|storage| storage.get_item("jwt_token").ok().flatten())
+                .unwrap_or_default();
+            if let Ok(res) = Request::get("/api/accounting/tax-codes")
+                .header("Authorization", &format!("Bearer {}", token))
+                .send()
+                .await
+            {
+                if let Ok(codes) = res.json::<Vec<TaxCode>>().await {
+                    set_tax_codes.set(codes);
+                }
+            }
+        });
+    };
+    create_effect(move |_| fetch_tax_codes());
 
     // Load data if editing
     create_effect({
@@ -205,6 +229,8 @@ pub fn ProductEditPage() -> impl IntoView {
                             set_name.set(product.name);
                             set_description.set(product.description);
                             set_price.set(product.price_cents as f64 / 100.0);
+                            set_cost.set(product.cost_cents as f64 / 100.0);
+                            set_tax_code_id.set(product.tax_code_id);
                             set_stock.set(product.stock);
                             set_prod_type.set(product.product_type.as_str().to_string());
                             
@@ -247,6 +273,8 @@ pub fn ProductEditPage() -> impl IntoView {
             name: name.get(),
             description: description.get(),
             price_cents: (price.get() * 100.0) as i64,
+            cost_cents: (cost.get() * 100.0) as i64,
+            tax_code_id: tax_code_id.get(),
             stock: stock.get(),
             product_type: if prod_type.get() == "service" { ProductType::Service } else { ProductType::PhysicalGood },
             details: details.get(),
@@ -326,6 +354,41 @@ pub fn ProductEditPage() -> impl IntoView {
                                 <span style="font-size: 0.8rem; color: var(--text-muted);">
                                     {move || if !is_create() { "Stock is managed from Stock Management." } else { "Recorded at your assigned location." }}
                                 </span>
+                            </div>
+                        </div>
+
+                        <div style="display: flex; gap: 1rem;">
+                            <div style="display: flex; flex-direction: column; gap: 0.5rem; flex: 1;">
+                                <label style="font-weight: 500;">{format!("Unit Cost ({})", CURRENCY)}</label>
+                                <input
+                                    type="number"
+                                    step="0.01"
+                                    prop:value=cost
+                                    on:input=move |ev| set_cost.set(event_target_value(&ev).parse().unwrap_or(0.0))
+                                />
+                                <span style="font-size: 0.8rem; color: var(--text-muted);">
+                                    "Used for stock valuation and cost of goods sold."
+                                </span>
+                            </div>
+                            <div style="display: flex; flex-direction: column; gap: 0.5rem; flex: 1;">
+                                <label style="font-weight: 500;">"Tax Code"</label>
+                                <select
+                                    on:change=move |ev| {
+                                        let value = event_target_value(&ev);
+                                        set_tax_code_id.set(if value.is_empty() { None } else { Uuid::parse_str(&value).ok() });
+                                    }
+                                >
+                                    <option value="" selected=move || tax_code_id.get().is_none()>"No tax"</option>
+                                    <For each=move || tax_codes.get() key=|code| code.id children=move |code| {
+                                        let code_id = code.id;
+                                        view! {
+                                            <option
+                                                value=code.id.to_string()
+                                                selected=move || tax_code_id.get() == Some(code_id)
+                                            >{code.name}</option>
+                                        }
+                                    }/>
+                                </select>
                             </div>
                         </div>
 

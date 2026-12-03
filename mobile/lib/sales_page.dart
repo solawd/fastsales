@@ -152,6 +152,9 @@ class _SalesPageState extends State<SalesPage> {
         carNumber: 'N/A',
         receiptNumber: 'REC-${DateTime.now().millisecondsSinceEpoch}-${Random().nextInt(0xFFFF).toRadixString(16)}',
         customerId: _selectedCustomer?.id,
+        // Mobile checkout collects cash only; the server records the tender and any
+        // balance as receivable.
+        payments: [PaymentInput(method: 'cash', amountCents: totalCents)],
       );
 
       await _salesService.createSalesTransaction(saleInput);

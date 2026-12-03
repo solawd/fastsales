@@ -21,6 +21,7 @@ use pages::history::TransactionsHistoryPage;
 use pages::receipt::ReceiptPage;
 use pages::stock::StockPage;
 use pages::settings::SettingsPage;
+use pages::accounting::AccountingPage;
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -57,6 +58,8 @@ pub fn App() -> impl IntoView {
                         <Route path="/staff/:id" view=StaffEditPage/>
                         <Route path="/stock" view=StockPage/>
                         <Route path="/stock/:tab" view=StockPage/>
+                        <Route path="/accounting" view=AccountingPage/>
+                        <Route path="/accounting/:tab" view=AccountingPage/>
                         <Route path="/settings" view=SettingsPage/>
                     </Route>
                 </Routes>

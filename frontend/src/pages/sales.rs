@@ -473,8 +473,9 @@ pub fn SalesCreatePage() -> impl IntoView {
                 quantity: item.quantity,
                 discount: (item.discount * 100.0) as i64,
                 total_cents,
-                total_resolved: total_cents - (item.discount * 100.0) as i64, 
+                total_resolved: total_cents - (item.discount * 100.0) as i64,
                 note: None,
+                unit_price_cents: Some((item.unit_price * 100.0) as i64),
             }
         }).collect();
 
@@ -493,6 +494,7 @@ pub fn SalesCreatePage() -> impl IntoView {
                 .unwrap_or_default(),
             car_number: "".to_string(),
             receipt_number: Uuid::new_v4().to_string().chars().take(8).collect(),
+            payments: Vec::new(),
         };
 
         let _navigate = navigate.clone();

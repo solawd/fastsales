@@ -17,6 +17,7 @@ use utoipa_swagger_ui::SwaggerUi;
 mod handlers;
 mod auth;
 mod stock;
+mod accounting;
 
 use handlers::{
     create_customer, create_product, create_sale, create_staff, delete_customer, delete_product,
@@ -79,7 +80,24 @@ use sqlx::PgPool;
         handlers::get_sales_by_staff,
         handlers::get_currency,
         handlers::get_business_settings,
-        handlers::update_business_settings
+        handlers::update_business_settings,
+        accounting::get_accounts,
+        accounting::get_summary,
+        accounting::get_trial_balance,
+        accounting::get_profit_and_loss,
+        accounting::get_balance_sheet,
+        accounting::list_journal,
+        accounting::get_periods,
+        accounting::get_payment_methods,
+        accounting::get_tax_codes,
+        accounting::update_settings,
+        accounting::post_manual_journal,
+        accounting::post_opening_balances,
+        accounting::post_pending,
+        accounting::get_close_checklist,
+        accounting::close_period,
+        accounting::reopen_period,
+        accounting::get_reconciliation
     ),
     components(schemas(
         shared::models::Product,
@@ -111,6 +129,33 @@ use sqlx::PgPool;
         shared::models::StockItemInput,
         shared::models::VoidTransactionInput,
         shared::models::BusinessSettings,
+        shared::models::Account,
+        shared::models::AccountType,
+        shared::models::AccountingSummary,
+        shared::models::AccountingSettingsInput,
+        shared::models::BalanceSheet,
+        shared::models::FiscalPeriod,
+        shared::models::FiscalPeriodStatus,
+        shared::models::JournalEntry,
+        shared::models::JournalLine,
+        shared::models::ManualJournalInput,
+        shared::models::ManualJournalLineInput,
+        shared::models::OpeningBalanceInput,
+        shared::models::OpeningBalanceLineInput,
+        shared::models::PaymentMethod,
+        shared::models::Payment,
+        shared::models::PaymentInput,
+        shared::models::PeriodCloseChecklist,
+        shared::models::PostPendingResult,
+        shared::models::ProfitAndLoss,
+        shared::models::ReconciliationReport,
+        shared::models::ReconciliationRow,
+        shared::models::SaleStatus,
+        shared::models::StatementLine,
+        shared::models::TaxCode,
+        shared::models::TaxComponent,
+        shared::models::TrialBalance,
+        shared::models::TrialBalanceRow,
         handlers::AuthRequest,
         handlers::AuthResponse
     )),
@@ -121,7 +166,8 @@ use sqlx::PgPool;
         (name = "Reports", description = "Sales Reports & Statistics"),
         (name = "Staff Transactions", description = "Transactions by Staff"),
         (name = "Staff", description = "Staff CRUD"),
-        (name = "Auth", description = "Authentication")
+        (name = "Auth", description = "Authentication"),
+        (name = "Accounting", description = "Ledger, statements, and fiscal control")
     ),
     modifiers(&SecurityAddon)
 )]
@@ -233,6 +279,12 @@ async fn main() {
         .route("/staff/:id", put(update_staff))
         .route("/stock/me", get(my_stock))
         .route("/settings", get(get_business_settings))
+        // Reference data the POS needs to take payment and price tax.
+        .route(
+            "/accounting/payment-methods",
+            get(accounting::get_payment_methods),
+        )
+        .route("/accounting/tax-codes", get(accounting::get_tax_codes))
         .route_layer(from_fn_with_state(state.clone(), auth_middleware));
 
     // Everything else is restricted to the admin role.
@@ -276,10 +328,52 @@ async fn main() {
         .route_layer(from_fn_with_state(state.clone(), admin_middleware))
         .route_layer(from_fn_with_state(state.clone(), auth_middleware));
 
+    // Read-only finance surface plus admin-only write operations. The individual
+    // handlers enforce the accountant/admin split.
+    let finance = Router::new()
+        .route("/accounting/accounts", get(accounting::get_accounts))
+        .route("/accounting/summary", get(accounting::get_summary))
+        .route("/accounting/trial-balance", get(accounting::get_trial_balance))
+        .route(
+            "/accounting/profit-and-loss",
+            get(accounting::get_profit_and_loss),
+        )
+        .route(
+            "/accounting/balance-sheet",
+            get(accounting::get_balance_sheet),
+        )
+        .route("/accounting/journal", get(accounting::list_journal))
+        .route("/accounting/periods", get(accounting::get_periods))
+        .route(
+            "/accounting/periods/:name/checklist",
+            get(accounting::get_close_checklist),
+        )
+        .route("/accounting/reconciliation", get(accounting::get_reconciliation))
+        .route("/accounting/settings", put(accounting::update_settings))
+        .route(
+            "/accounting/manual-journal",
+            post(accounting::post_manual_journal),
+        )
+        .route(
+            "/accounting/opening-balances",
+            post(accounting::post_opening_balances),
+        )
+        .route("/accounting/post-pending", post(accounting::post_pending))
+        .route(
+            "/accounting/periods/:name/close",
+            post(accounting::close_period),
+        )
+        .route(
+            "/accounting/periods/:name/reopen",
+            post(accounting::reopen_period),
+        )
+        .route_layer(from_fn_with_state(state.clone(), auth_middleware));
+
     let api = Router::new()
         .route("/auth/login", post(login))
         .merge(authenticated)
-        .merge(admin);
+        .merge(admin)
+        .merge(finance);
 
     let app = Router::new()
         .merge(

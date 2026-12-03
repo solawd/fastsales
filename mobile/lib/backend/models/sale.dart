@@ -23,6 +23,43 @@ enum SalesChannel {
   }
 }
 
+class SaleTaxLine {
+  final String componentName;
+  final int amountCents;
+
+  SaleTaxLine({required this.componentName, required this.amountCents});
+
+  factory SaleTaxLine.fromJson(Map<String, dynamic> json) {
+    return SaleTaxLine(
+      componentName: json['component_name'] ?? '',
+      amountCents: json['amount_cents'] ?? 0,
+    );
+  }
+}
+
+class Payment {
+  final String id;
+  final String method;
+  final String methodName;
+  final int amountCents;
+
+  Payment({
+    required this.id,
+    required this.method,
+    required this.methodName,
+    required this.amountCents,
+  });
+
+  factory Payment.fromJson(Map<String, dynamic> json) {
+    return Payment(
+      id: json['id'] ?? '',
+      method: json['method'] ?? '',
+      methodName: json['method_name'] ?? json['method'] ?? '',
+      amountCents: json['amount_cents'] ?? 0,
+    );
+  }
+}
+
 class Sale {
   final String id;
   final String dateAndTime;
@@ -36,6 +73,10 @@ class Sale {
   final String carNumber;
   final String receiptNumber;
   final String? customerId; // UUID
+  final String status;
+  final String invoiceNumber;
+  final List<Payment> payments;
+  final List<SaleTaxLine> taxes;
 
   Sale({
     required this.id,
@@ -50,6 +91,10 @@ class Sale {
     required this.carNumber,
     required this.receiptNumber,
     this.customerId,
+    this.status = 'posted',
+    this.invoiceNumber = '',
+    this.payments = const [],
+    this.taxes = const [],
   });
 
   factory Sale.fromJson(Map<String, dynamic> json) {
@@ -70,6 +115,18 @@ class Sale {
       carNumber: json['car_number'] ?? '',
       receiptNumber: json['receipt_number'] ?? '',
       customerId: json['customer_id'],
+      status: json['status'] ?? 'posted',
+      invoiceNumber: json['invoice_number'] ?? '',
+      payments:
+          (json['payments'] as List?)
+              ?.map((e) => Payment.fromJson(e))
+              .toList() ??
+          [],
+      taxes:
+          (json['taxes'] as List?)
+              ?.map((e) => SaleTaxLine.fromJson(e))
+              .toList() ??
+          [],
     );
   }
 
@@ -91,6 +148,18 @@ class Sale {
   }
 }
 
+class PaymentInput {
+  final String method;
+  final int amountCents;
+
+  PaymentInput({required this.method, required this.amountCents});
+
+  Map<String, dynamic> toJson() => {
+    'method': method,
+    'amount_cents': amountCents,
+  };
+}
+
 class SaleInput {
   final String dateAndTime;
   final List<SaleItemInput> saleItems;
@@ -103,6 +172,7 @@ class SaleInput {
   final String carNumber;
   final String receiptNumber;
   final String? customerId; // UUID
+  final List<PaymentInput> payments;
 
   SaleInput({
     required this.dateAndTime,
@@ -116,11 +186,13 @@ class SaleInput {
     required this.carNumber,
     required this.receiptNumber,
     this.customerId,
+    this.payments = const [],
   });
 
   Map<String, dynamic> toJson() {
     final Map<String, dynamic> data = {
       'date_and_time': dateAndTime,
+      'payments': payments.map((e) => e.toJson()).toList(),
       'sale_items': saleItems.map((e) => e.toJson()).toList(),
       'total_cents': totalCents,
       'discount': discount,
