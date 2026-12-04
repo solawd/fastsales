@@ -25,7 +25,7 @@ use handlers::{
     list_products, list_sales, list_staff, update_customer, update_product, update_sale,
     update_staff, login, upload_file, get_profile, get_today_sales, get_weekly_sales_stats,
     get_top_products, create_sales_transaction, list_sales_transactions, get_sales_transaction,
-    get_sales_by_product, get_staff_transactions, get_sales_by_staff, get_currency,
+    get_sales_by_product, get_sales_by_location, get_staff_transactions, get_sales_by_staff, get_currency,
     void_sales_transaction, get_business_settings, update_business_settings,
 };
 use auth::{admin_middleware, auth_middleware};
@@ -76,6 +76,7 @@ use sqlx::PgPool;
         handlers::get_weekly_sales_stats,
         handlers::get_top_products,
         handlers::get_sales_by_product,
+        handlers::get_sales_by_location,
         handlers::get_staff_transactions,
         handlers::get_sales_by_staff,
         handlers::get_currency,
@@ -116,6 +117,7 @@ use sqlx::PgPool;
         shared::models::SalesItemsListResponse,
         shared::models::SalesStats,
         shared::models::DailySales,
+        shared::models::LocationSalesSummary,
         shared::models::TopProduct,
         shared::models::ProductSalesSummary,
         shared::models::StaffSalesSummary,
@@ -321,6 +323,7 @@ async fn main() {
         .route("/sales_stats/top_products", get(get_top_products))
         .route("/sales/stats/top_products", get(get_top_products))
         .route("/sales/stats/by_product", get(get_sales_by_product))
+        .route("/sales/stats/by_location", get(get_sales_by_location))
         .route("/staff", get(list_staff).post(create_staff))
         .route(
             "/staff/:id",

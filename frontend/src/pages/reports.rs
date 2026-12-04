@@ -1,6 +1,7 @@
 use leptos::*;
 use chrono::prelude::*;
 use shared::models::{TopProduct, ProductSalesSummary};
+use crate::components::location_filter::{push_location_param, LocationFilter};
 use crate::utils::CURRENCY;
 #[cfg(target_arch = "wasm32")]
 use gloo_net::http::Request;
@@ -23,12 +24,14 @@ pub fn SalesReportsPage() -> impl IntoView {
     let (top_products, _set_top_products) = create_signal(Vec::<TopProduct>::new());
     let (product_sales, _set_product_sales) = create_signal(Vec::<ProductSalesSummary>::new());
     let (total_period_sales, set_total_period_sales) = create_signal(0i64);
+    let selected_location = create_rw_signal(String::new());
 
     
     // Fetch Data Effect
     create_effect(move |_| {
         let _s_date = start_date.get();
         let _e_date = end_date.get();
+        let _location = selected_location.get();
         
         #[cfg(target_arch = "wasm32")]
         spawn_local(async move {
@@ -37,7 +40,10 @@ pub fn SalesReportsPage() -> impl IntoView {
             // Build Query Params for Stats
             let mut stats_query = String::new();
             if !_s_date.is_empty() { stats_query.push_str(&format!("start_date={}&", _s_date)); }
-            if !_e_date.is_empty() { stats_query.push_str(&format!("end_date={}", _e_date)); }
+            if !_e_date.is_empty() {
+                stats_query.push_str(&format!("end_date={}&", _e_date));
+            }
+            push_location_param(&mut stats_query, &_location);
             
             // Fetch Sales By Product
             if let Ok(resp) = Request::get(&format!("/api/sales/stats/by_product?{}", stats_query))
@@ -88,6 +94,7 @@ pub fn SalesReportsPage() -> impl IntoView {
                             style="width: 100%; padding: 0.5rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-md);"
                         />
                     </div>
+                    <LocationFilter selected=selected_location />
                     <div>
                         <button 
                             on:click=move |_| {

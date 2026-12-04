@@ -18,14 +18,14 @@ FastSales is a sales management system with a Rust API, a Leptos web interface, 
 - Customer management with optional middle name and custom customer details
 - Sales transaction creation, editing, deletion, and detail views
 - Legacy single-item sales support
-- Paginated Transactions browser with search, date filters, customer/cashier columns, and click-through details
+- Paginated Transactions browser with search, date and store filters, customer/cashier/store columns, and click-through details
 - Transactions History page with start/end date pickers, available to admins and POS staff
 - Staff management with Admin/Accountant/POS roles, location assignment, and staff transaction history
 - Business settings for the receipt business name, farewell message, tax identity, and the `Enable Taxation` switch
 - Dedicated POS portal with a product cart, payment method selection, tendered amount and change, and paginated recent sales (10 per page)
 - Print-ready 80mm receipt view with business identity, invoice number, tax breakdown, tender lines, and browser printing from POS success and Transaction Details
-- Dashboard views
-- Sales reports with date filters, top products, and sales summaries
+- Dashboard views with a store picker and a per-store breakdown of today's sales
+- Sales reports with date and store filters, top products, and sales summaries
 - Swagger UI and generated OpenAPI documentation
 
 ### Mobile application
@@ -499,7 +499,7 @@ curl http://127.0.0.1:3000/api/products \
 | Sales transactions | Any staff: `GET/POST /api/sales_transactions` (POS results are limited to their own records), `GET /api/sales_transactions/:id` (POS only own); admin only: `DELETE /api/sales_transactions/:id` (void with a required reason) |
 | Locations | Admin only: `GET/POST /api/locations`, `PUT/DELETE /api/locations/:id` |
 | Stock | Admin only: `GET /api/stock`, `POST /api/stock/adjustments`, `POST /api/stock/transfers`, `GET /api/stock/movements`; any authenticated staff: `GET /api/stock/me` |
-| Sales reports | Admin only: today's/weekly stats, top products, and product sales summaries |
+| Sales reports | Admin only: today's/weekly stats, top products, product sales summaries, and the per-store breakdown; every report accepts an optional `location_id` filter |
 | Staff | Admin only: `GET/POST /api/staff`, `GET/DELETE /api/staff/:id`; any staff: update own profile via `PUT /api/staff/:id` (role and location cannot be changed by POS staff) |
 | Files | Admin only: `POST /api/upload` |
 | Configuration | Any staff: `GET /api/currency`, `GET /api/settings`, `GET /api/accounting/payment-methods`, `GET /api/accounting/tax-codes`; admin only: `PUT /api/settings` |
@@ -511,8 +511,15 @@ The following report routes are exposed by the backend:
 - `GET /api/sales/stats/week`
 - `GET /api/sales/stats/top_products` (legacy alias: `/api/sales_stats/top_products`)
 - `GET /api/sales/stats/by_product`
+- `GET /api/sales/stats/by_location` — today's (or the requested range's) totals grouped by store
 - `GET /api/sales/stats/by_staff` (POS accounts are limited to their own summary)
 - `GET /api/staff/:id/transactions` (POS accounts are limited to their own transactions)
+
+Every route above accepts an optional `location_id` query parameter, as does
+`GET /api/sales_transactions`. Omitting it reports on all stores, which is the default in
+the web interface. The store filter only ever narrows what the caller's role already
+allows, so a POS account still sees nothing but its own sales. `Sales Count` is a count of
+transactions, not of line items.
 
 ## API documentation
 

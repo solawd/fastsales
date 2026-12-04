@@ -29,17 +29,18 @@ use shared::models::{
     Customer, CustomerInput, CustomerDetails, Product, ProductDetails, ProductInput, ProductType,
     SaleItem, SaleItemInput, Staff, StaffInput, StaffRole, UploadResponse, SalesStats, DailySales,
     SalesItemsListResponse, TopProduct, Sale, SaleInput, ProductSalesSummary, StaffSalesSummary,
-    BusinessSettings, Payment, SaleStatus, SaleTaxLine,
+    BusinessSettings, Payment, SaleStatus, SaleTaxLine, LocationSalesSummary,
 };
 use crate::accounting;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct SalesSearchParams {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub page: Option<i64>,
     pub limit: Option<i64>,
     pub query: Option<String>,
+    pub location_id: Option<Uuid>,
 }
 
 
@@ -1246,6 +1247,7 @@ async fn fetch_payments_tx(
     get,
     path = "/api/sales_transactions",
     tag = "Sales",
+    params(SalesSearchParams),
     security(("bearer_auth" = [])),
     responses((status = 200, description = "List sales transactions with filtering", body = [Sale]))
 )]
@@ -1304,6 +1306,12 @@ pub async fn list_sales_transactions(
         conditions.push(format!("sales.staff_responsible = ${placeholder}::uuid"));
         placeholder += 1;
         args.push(claims.sub.clone());
+    }
+
+    if let Some(location_id) = params.location_id {
+        conditions.push(format!("sales.location_id = ${placeholder}::uuid"));
+        placeholder += 1;
+        args.push(location_id.to_string());
     }
 
     if !conditions.is_empty() {
@@ -1418,18 +1426,22 @@ pub async fn get_sale(
     get,
     path = "/api/sales/stats/today",
     tag = "Reports",
+    params(LocationFilterParams),
     security(("bearer_auth" = [])),
     responses((status = 200, description = "Get sales statistics for the current day", body = SalesStats))
 )]
 pub async fn get_today_sales(
     State(state): State<AppState>,
+    Query(params): Query<LocationFilterParams>,
 ) -> Result<Json<shared::models::SalesStats>, StatusCode> {
     let row = sqlx::query(
-        "SELECT COALESCE(SUM(s.total_resolved), 0)::bigint AS total, COUNT(*) AS count \
+        "SELECT COALESCE(SUM(s.total_resolved), 0)::bigint AS total, COUNT(DISTINCT s.sale_id) AS count \
            FROM sale_items s LEFT JOIN sales ON sales.id = s.sale_id \
           WHERE date(s.date_of_sale) = CURRENT_DATE AND s.voided_at IS NULL \
-            AND COALESCE(sales.status, 'posted') = 'posted'",
+            AND COALESCE(sales.status, 'posted') = 'posted' \
+            AND ($1::uuid IS NULL OR s.location_id = $1)",
     )
+    .bind(params.location_id)
     .fetch_one(&state.db)
     .await
     .map_err(map_db_err)?;
@@ -1447,11 +1459,13 @@ pub async fn get_today_sales(
     get,
     path = "/api/sales/stats/week",
     tag = "Reports",
+    params(LocationFilterParams),
     security(("bearer_auth" = [])),
     responses((status = 200, description = "Get daily sales statistics for the current week (Mon-Sun)", body = [DailySales]))
 )]
 pub async fn get_weekly_sales_stats(
     State(state): State<AppState>,
+    Query(params): Query<LocationFilterParams>,
 ) -> Result<Json<Vec<shared::models::DailySales>>, StatusCode> {
     // Use chrono for date calculation so the week consistently starts on Monday.
     let now = Utc::now().date_naive();
@@ -1459,16 +1473,18 @@ pub async fn get_weekly_sales_stats(
     let start_date = now - chrono::Duration::days(days_since_monday as i64); // This Monday
     
     let rows = sqlx::query(
-        "SELECT to_char(date(s.date_of_sale), 'YYYY-MM-DD') AS day, COALESCE(SUM(s.total_resolved), 0)::bigint AS total, COUNT(*) AS count 
+        "SELECT to_char(date(s.date_of_sale), 'YYYY-MM-DD') AS day, COALESCE(SUM(s.total_resolved), 0)::bigint AS total, COUNT(DISTINCT s.sale_id) AS count 
          FROM sale_items s
          LEFT JOIN sales ON sales.id = s.sale_id
          WHERE date(s.date_of_sale) >= $1
            AND s.voided_at IS NULL
            AND COALESCE(sales.status, 'posted') = 'posted'
+           AND ($2::uuid IS NULL OR s.location_id = $2)
          GROUP BY day 
          ORDER BY day ASC",
     )
     .bind(start_date)
+    .bind(params.location_id)
     .fetch_all(&state.db)
     .await
     .map_err(map_db_err)?;
@@ -1510,10 +1526,61 @@ pub async fn get_weekly_sales_stats(
     Ok(Json(daily_sales))
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/sales/stats/by_location",
+    tag = "Reports",
+    params(StatsRangeParams),
+    security(("bearer_auth" = [])),
+    responses((status = 200, description = "Get sales totals grouped by store location within a date range", body = [LocationSalesSummary]))
+)]
+pub async fn get_sales_by_location(
+    State(state): State<AppState>,
+    Query(params): Query<StatsRangeParams>,
+) -> Result<Json<Vec<LocationSalesSummary>>, StatusCode> {
+    let (start_date, end_date) = get_default_dates(params.start_date, params.end_date);
+
+    // The predicate set must stay identical to the card queries, otherwise the rows
+    // will not add up to the "All stores" total.
+    let rows = sqlx::query(
+        "SELECT s.location_id, l.name AS location_name, \
+                COALESCE(SUM(s.total_resolved), 0)::bigint AS total, \
+                COUNT(DISTINCT s.sale_id) AS count \
+           FROM sale_items s \
+           JOIN locations l ON l.id = s.location_id \
+           LEFT JOIN sales ON sales.id = s.sale_id \
+          WHERE date(s.date_of_sale) >= $1::date AND date(s.date_of_sale) <= $2::date \
+            AND s.voided_at IS NULL \
+            AND COALESCE(sales.status, 'posted') = 'posted' \
+            AND ($3::uuid IS NULL OR s.location_id = $3) \
+          GROUP BY s.location_id, l.name \
+          ORDER BY total DESC, l.name ASC",
+    )
+    .bind(start_date)
+    .bind(end_date)
+    .bind(params.location_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(map_db_err)?;
+
+    let mut results = Vec::with_capacity(rows.len());
+    for row in rows {
+        results.push(LocationSalesSummary {
+            location_id: row.try_get("location_id").unwrap_or_default(),
+            location_name: row.try_get("location_name").unwrap_or_default(),
+            total_sales_cents: row.try_get("total").unwrap_or(0),
+            count: row.try_get("count").unwrap_or(0),
+        });
+    }
+
+    Ok(Json(results))
+}
+
 #[derive(Deserialize, IntoParams)]
 pub struct StatsRangeParams {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
+    pub location_id: Option<Uuid>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -1521,6 +1588,13 @@ pub struct StaffStatsParams {
     pub start_date: Option<String>,
     pub end_date: Option<String>,
     pub staff_id: Option<String>,
+    pub location_id: Option<Uuid>,
+}
+
+/// Filter used by the dashboard cards, which take no date range of their own.
+#[derive(Deserialize, IntoParams)]
+pub struct LocationFilterParams {
+    pub location_id: Option<Uuid>,
 }
 
 #[utoipa::path(
@@ -1577,9 +1651,16 @@ pub async fn get_sales_by_staff(
     } else {
         Some(Uuid::parse_str(&claims.sub).map_err(|_| StatusCode::UNAUTHORIZED)?)
     };
+    let mut placeholder = 3;
     if staff_id.is_some() {
         query.push_str(" AND sales.staff_responsible = $3");
+        placeholder = 4;
     }
+    // The store filter may only narrow what the role already allows.
+    query.push_str(&format!(
+        " AND (${p}::uuid IS NULL OR sales.location_id = ${p}::uuid)",
+        p = placeholder
+    ));
     query.push_str(
         " GROUP BY sales.staff_responsible, staff.first_name, staff.last_name \
           ORDER BY total_sales DESC",
@@ -1589,6 +1670,7 @@ pub async fn get_sales_by_staff(
     if let Some(staff_id) = staff_id {
         sql_query = sql_query.bind(staff_id);
     }
+    sql_query = sql_query.bind(params.location_id);
 
     let rows = sql_query.fetch_all(&state.db).await.map_err(map_db_err)?;
     let mut results = Vec::with_capacity(rows.len());
@@ -1610,7 +1692,8 @@ pub async fn get_sales_by_staff(
     tag = "Reports",
     params(
         ("start_date" = Option<String>, Query, description = "Start date YYYY-MM-DD"),
-        ("end_date" = Option<String>, Query, description = "End date YYYY-MM-DD")
+        ("end_date" = Option<String>, Query, description = "End date YYYY-MM-DD"),
+        ("location_id" = Option<Uuid>, Query, description = "Restrict to a single store location")
     ),
     security(("bearer_auth" = [])),
     responses((status = 200, description = "Get a list of top-selling products within a date range", body = [TopProduct]))
@@ -1629,6 +1712,7 @@ pub async fn get_top_products(
         WHERE date(s.date_of_sale) >= $1::date AND date(s.date_of_sale) <= $2::date
           AND s.voided_at IS NULL
           AND COALESCE(sales.status, 'posted') = 'posted'
+          AND ($3::uuid IS NULL OR s.location_id = $3)
     ".to_string();
     
     let mut args = Vec::new();
@@ -1641,6 +1725,7 @@ pub async fn get_top_products(
     for arg in &args {
         sql_query = sql_query.bind(arg);
     }
+    sql_query = sql_query.bind(params.location_id);
 
     let rows = sql_query
         .fetch_all(&state.db)
@@ -1684,6 +1769,7 @@ pub async fn get_sales_by_product(
         WHERE date(s.date_of_sale) >= $1::date AND date(s.date_of_sale) <= $2::date
           AND s.voided_at IS NULL
           AND COALESCE(sales.status, 'posted') = 'posted'
+          AND ($3::uuid IS NULL OR s.location_id = $3)
         GROUP BY p.name
         ORDER BY total_amount DESC
     ";
@@ -1691,6 +1777,7 @@ pub async fn get_sales_by_product(
     let rows = sqlx::query(query)
         .bind(start_date)
         .bind(end_date)
+        .bind(params.location_id)
         .fetch_all(&state.db)
         .await
         .map_err(map_db_err)?;
@@ -2487,7 +2574,8 @@ pub async fn get_staff(
     params(
         ("id" = String, Path, description = "Staff UUID"),
         ("start_date" = Option<String>, Query, description = "Start date YYYY-MM-DD"),
-        ("end_date" = Option<String>, Query, description = "End date YYYY-MM-DD")
+        ("end_date" = Option<String>, Query, description = "End date YYYY-MM-DD"),
+        ("location_id" = Option<Uuid>, Query, description = "Restrict to a single store location")
     ),
     security(("bearer_auth" = [])),
     responses((status = 200, description = "Retrieve sales transactions handled by a specific staff member", body = [Sale]))
@@ -2509,7 +2597,8 @@ pub async fn get_staff_transactions(
 
     let mut query = "SELECT * FROM sales WHERE staff_responsible = $1 \
         AND date(date_and_time) >= $2::date AND date(date_and_time) <= $3::date \
-        AND status = 'posted'".to_string();
+        AND status = 'posted' \
+        AND ($4::uuid IS NULL OR location_id = $4)".to_string();
     
     query.push_str(" ORDER BY date_and_time DESC, id DESC");
 
@@ -2517,6 +2606,7 @@ pub async fn get_staff_transactions(
         .bind(id)
         .bind(start_date)
         .bind(end_date)
+        .bind(params.location_id)
         .fetch_all(&state.db)
         .await
         .map_err(map_db_err)?;

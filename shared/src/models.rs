@@ -395,6 +395,14 @@ pub struct DailySales {
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct LocationSalesSummary {
+    pub location_id: Uuid,
+    pub location_name: String,
+    pub total_sales_cents: i64,
+    pub count: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct SalesItemsListResponse {
     pub sales: Vec<SaleItem>,
     pub total_sales_period_cents: i64,

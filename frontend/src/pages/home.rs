@@ -1,29 +1,44 @@
 use leptos::*;
 
-use shared::models::SalesStats;
+use shared::models::{LocationSalesSummary, SalesStats};
 
 #[cfg(target_arch = "wasm32")]
 use gloo_net::http::Request;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_futures::spawn_local;
 
+use crate::components::location_filter::{push_location_param, LocationFilter};
 use crate::utils::CURRENCY;
 
 #[component]
 pub fn DashboardPage() -> impl IntoView {
     let (today_sales, _set_today_sales) = create_signal(SalesStats::default());
     let (weekly_sales, _set_weekly_sales) = create_signal(Vec::<shared::models::DailySales>::new());
+    let (by_location, set_by_location) = create_signal(Vec::<LocationSalesSummary>::new());
+    let selected_location = create_rw_signal(String::new());
     
     let _navigate = leptos_router::use_navigate();
 
     create_effect(move |_| {
         let _navigate = _navigate.clone();
+        // Read before spawning: signal reads inside the async block are not tracked,
+        // so this is what re-runs the effect when the store picker changes.
+        let _location = selected_location.get();
+
         #[cfg(target_arch = "wasm32")]
         spawn_local(async move {
             let token = web_sys::window().unwrap().local_storage().unwrap().unwrap().get_item("jwt_token").unwrap().unwrap_or_default();
-            
+
+            let mut filter_query = String::new();
+            push_location_param(&mut filter_query, &_location);
+            let filter_suffix = if filter_query.is_empty() {
+                String::new()
+            } else {
+                format!("?{}", filter_query)
+            };
+
             // Fetch Today's Stats
-            if let Ok(resp) = Request::get("/api/sales/stats/today")
+            if let Ok(resp) = Request::get(&format!("/api/sales/stats/today{}", filter_suffix))
                 .header("Authorization", &format!("Bearer {}", token))
                 .send().await {
                  if resp.status() == 401 {
@@ -36,7 +51,7 @@ pub fn DashboardPage() -> impl IntoView {
             }
 
             // Fetch Weekly Stats
-            if let Ok(resp) = Request::get("/api/sales/stats/week")
+            if let Ok(resp) = Request::get(&format!("/api/sales/stats/week{}", filter_suffix))
                 .header("Authorization", &format!("Bearer {}", token))
                 .send().await {
                  if resp.status() == 401 {
@@ -47,6 +62,24 @@ pub fn DashboardPage() -> impl IntoView {
                      _set_weekly_sales.set(stats);
                  }
             }
+
+            // The per-store breakdown only makes sense while every store is shown.
+            if _location.is_empty() {
+                let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+                let url = format!(
+                    "/api/sales/stats/by_location?start_date={}&end_date={}",
+                    today, today
+                );
+                if let Ok(resp) = Request::get(&url)
+                    .header("Authorization", &format!("Bearer {}", token))
+                    .send().await {
+                     if let Ok(data) = resp.json::<Vec<LocationSalesSummary>>().await {
+                         set_by_location.set(data);
+                     }
+                }
+            } else {
+                set_by_location.set(Vec::new());
+            }
         });
     });
 
@@ -55,9 +88,12 @@ pub fn DashboardPage() -> impl IntoView {
 
     view! {
         <div style="display: flex; flex-direction: column; gap: 1rem;">
-            <div style="padding-bottom: 2rem; border-bottom: 1px solid var(--border-subtle); margin-bottom: 2rem;">
-                <h1 style="font-size: 2rem; font-weight: 700; color: var(--text-heading);">"Dashboard"</h1>
-                <p style="color: var(--text-muted); margin-top: 0.5rem; font-size: 1.1rem;">"Welcome back to FastSales Overview"</p>
+            <div style="padding-bottom: 2rem; border-bottom: 1px solid var(--border-subtle); margin-bottom: 2rem; display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
+                <div>
+                    <h1 style="font-size: 2rem; font-weight: 700; color: var(--text-heading);">"Dashboard"</h1>
+                    <p style="color: var(--text-muted); margin-top: 0.5rem; font-size: 1.1rem;">"Welcome back to FastSales Overview"</p>
+                </div>
+                <LocationFilter selected=selected_location />
             </div>
             
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem;">
@@ -75,6 +111,71 @@ pub fn DashboardPage() -> impl IntoView {
                  // Total Sales Count Today Card (Bonus?) - reusing the space since products count is gone?
                  // Let's just keep today's sales for now as requested.
             </div>
+
+            // Per-store breakdown: only meaningful when every store is included.
+            {move || {
+                if !selected_location.get().is_empty() {
+                    return ().into_view();
+                }
+                let rows = by_location.get();
+                if rows.is_empty() {
+                    return ().into_view();
+                }
+                let grand_total: i64 = rows.iter().map(|r| r.total_sales_cents).sum();
+                let transactions: i64 = rows.iter().map(|r| r.count).sum();
+
+                let body = rows
+                    .iter()
+                    .map(|row| {
+                        let share = if grand_total > 0 {
+                            row.total_sales_cents as f64 / grand_total as f64 * 100.0
+                        } else {
+                            0.0
+                        };
+                        view! {
+                            <tr>
+                                <td style="padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle); color: var(--text-main);">
+                                    {row.location_name.clone()}
+                                </td>
+                                <td style="padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle); color: var(--text-main);">
+                                    {format_currency(row.total_sales_cents)}
+                                </td>
+                                <td style="padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle); color: var(--text-muted);">
+                                    {row.count}
+                                </td>
+                                <td style="padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle); color: var(--text-muted);">
+                                    {format!("{:.1}%", share)}
+                                </td>
+                            </tr>
+                        }
+                    })
+                    .collect::<Vec<_>>();
+
+                view! {
+                    <div style="background: var(--bg-surface); padding: 2rem; border-radius: var(--radius-lg); border: 1px solid var(--border-subtle); margin-top: 1rem;">
+                        <h3 style="font-size: 1.25rem; font-weight: 600; color: var(--text-heading); margin-bottom: 1.5rem;">"Sales by store today"</h3>
+                        <table style="width: 100%; border-collapse: collapse;">
+                            <thead>
+                                <tr>
+                                    <th style="text-align: left; padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle); color: var(--text-muted); font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em;">"Store"</th>
+                                    <th style="text-align: left; padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle); color: var(--text-muted); font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em;">{format!("Sales ({})", CURRENCY)}</th>
+                                    <th style="text-align: left; padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle); color: var(--text-muted); font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em;">"Transactions"</th>
+                                    <th style="text-align: left; padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle); color: var(--text-muted); font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em;">"Share"</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {body}
+                                <tr>
+                                    <td style="padding: 0.85rem 1rem; font-weight: 700; color: var(--text-heading);">"All stores"</td>
+                                    <td style="padding: 0.85rem 1rem; font-weight: 700; color: var(--text-heading);">{format_currency(grand_total)}</td>
+                                    <td style="padding: 0.85rem 1rem; font-weight: 700; color: var(--text-heading);">{transactions}</td>
+                                    <td style="padding: 0.85rem 1rem; font-weight: 700; color: var(--text-heading);">"100%"</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                }.into_view()
+            }}
              
             // Chart Section
             <div style="background: var(--bg-surface); padding: 2rem; border-radius: var(--radius-lg); border: 1px solid var(--border-subtle); margin-top: 1rem;">

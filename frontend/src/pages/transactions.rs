@@ -2,6 +2,7 @@ use leptos::*;
 use leptos_router::{A, use_navigate};
 use shared::models::Sale;
 
+use crate::components::location_filter::LocationFilter;
 use crate::utils::CURRENCY;
 
 #[cfg(target_arch = "wasm32")]
@@ -36,6 +37,7 @@ pub fn TransactionsPage() -> impl IntoView {
     let (has_next, set_has_next) = create_signal(false);
     let (loading, set_loading) = create_signal(true);
     let (error, set_error) = create_signal(Option::<String>::None);
+    let selected_location = create_rw_signal(String::new());
 
     let load = {
         let navigate = navigate.clone();
@@ -46,6 +48,9 @@ pub fn TransactionsPage() -> impl IntoView {
             let query = search_query.get();
             let from = start_date.get();
             let to = end_date.get();
+            // Untracked: the picker applies through its own handler (which resets the
+            // page first), so the mount effect must not re-run on it.
+            let location = selected_location.get_untracked();
 
             #[cfg(target_arch = "wasm32")]
             spawn_local(async move {
@@ -76,6 +81,9 @@ pub fn TransactionsPage() -> impl IntoView {
                 }
                 if !to.is_empty() {
                     params.push(format!("end_date={}", url_encode(&to)));
+                }
+                if !location.is_empty() {
+                    params.push(format!("location_id={}", url_encode(&location)));
                 }
                 let url = format!("/api/sales_transactions?{}", params.join("&"));
 
@@ -167,6 +175,16 @@ pub fn TransactionsPage() -> impl IntoView {
                         <label style="font-weight: 500; font-size: 0.9rem;">"End Date"</label>
                         <input type="date" prop:value=end_date on:input=move |ev| set_end_date.set(event_target_value(&ev)) />
                     </div>
+                    <LocationFilter
+                        selected=selected_location
+                        on_change={
+                            let load = load.clone();
+                            Callback::new(move |_| {
+                                set_page.set(1);
+                                load();
+                            })
+                        }
+                    />
                     <div style="display: flex; flex-direction: column; gap: 0.5rem;">
                         <label style="font-weight: 500; font-size: 0.9rem;">"Rows per page"</label>
                         <select on:change=change_page_size prop:value=move || page_size.get().to_string()>
@@ -198,6 +216,7 @@ pub fn TransactionsPage() -> impl IntoView {
                             <th style="padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle);">"Receipt #"</th>
                             <th style="padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle);">"Customer"</th>
                             <th style="padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle);">"Cashier"</th>
+                            <th style="padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle);">"Store"</th>
                             <th style="padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle);">"Channel"</th>
                             <th style="padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle);">{format!("Total ({})", CURRENCY)}</th>
                             <th style="padding: 0.85rem 1rem; border-bottom: 1px solid var(--border-subtle);">{format!("Resolved ({})", CURRENCY)}</th>
@@ -206,12 +225,12 @@ pub fn TransactionsPage() -> impl IntoView {
                     <tbody>
                         <Show when=move || loading.get() && sales.get().is_empty()>
                             <tr>
-                                <td colspan="7" style="padding: 1.25rem; color: var(--text-muted);">"Loading transactions..."</td>
+                                <td colspan="8" style="padding: 1.25rem; color: var(--text-muted);">"Loading transactions..."</td>
                             </tr>
                         </Show>
                         <Show when=move || !loading.get() && sales.get().is_empty()>
                             <tr>
-                                <td colspan="7" style="padding: 1.25rem; color: var(--text-muted);">"No transactions match these filters."</td>
+                                <td colspan="8" style="padding: 1.25rem; color: var(--text-muted);">"No transactions match these filters."</td>
                             </tr>
                         </Show>
                         <For
@@ -229,6 +248,7 @@ pub fn TransactionsPage() -> impl IntoView {
                                         <td style="padding: 0.85rem 1rem; font-weight: 600;">{sale.receipt_number.clone()}</td>
                                         <td style="padding: 0.85rem 1rem;">{sale.customer_name.clone().unwrap_or_else(|| "Walk-in".to_string())}</td>
                                         <td style="padding: 0.85rem 1rem;">{sale.staff_name.clone().unwrap_or_else(|| "—".to_string())}</td>
+                                        <td style="padding: 0.85rem 1rem;">{sale.company_branch.clone()}</td>
                                         <td style="padding: 0.85rem 1rem;">{sale.sales_channel.to_string()}</td>
                                         <td style="padding: 0.85rem 1rem;">{format!("{:.2}", sale.total_cents as f64 / 100.0)}</td>
                                         <td style="padding: 0.85rem 1rem;">{format!("{:.2}", sale.total_resolved as f64 / 100.0)}</td>
