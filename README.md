@@ -425,13 +425,19 @@ The `0011_seed_data.sql` migration populates demo master data when `SEED_DATA` i
 - Two demo sales with receipt items, so the dashboard, transactions, and receipt views have data
 - Unit costs (65% of list price) and the `GH_STANDARD` tax code on every physical product (`0017_seed_costs_and_tax.sql`), so inventory is valued and sales are taxed out of the box
 
-Accounting posting itself starts disabled. Run `POST /api/accounting/post-pending` and then enable posting from the API once the demo data is in place; see the go-live runbook in the Accounting section.
+The seeded install also **opens the books**: `0020_seed_accounting.sql` costs the demo sale lines, and on first boot the backend posts the opening entry (stock as capital introduced) and journals the demo sales before enabling posting. Accounting therefore comes up reconciled and balanced rather than waiting for a go-live ritual, and the Overview card reads "No pending sales".
+
+That bootstrap only ever runs against an empty journal, so it never overrides an operator who has posted or turned posting off; and it is all-or-nothing, so a failure leaves the ledger untouched and the go-live card becomes the fallback.
 
 Set `SEED_DATA=false` before the first migration to start with an empty catalogue:
 
 ```bash
 SEED_DATA=false docker compose up -d --build
 ```
+
+With `SEED_DATA=false` the catalogue **and** the ledger stay empty, and posting stays off: a real business opens its own books through the go-live card, because only it knows its opening balances. The seed bootstrap does not run in that mode.
+
+Re-seeding an existing database does not retro-open its books — the identity is tied to an empty journal, so recreate the volume (`docker compose down -v`) to see the seeded ledger again.
 
 When running outside Compose, set the same environment variable before starting the backend. The migration reads it through the PostgreSQL `fastsales.seed_data` setting. Changing `SEED_DATA` after the seed migration has already run does not remove existing data.
 

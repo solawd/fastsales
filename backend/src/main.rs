@@ -247,6 +247,18 @@ async fn main() {
         .await
         .expect("database migrations failed");
 
+    // A seeded install should come up with its books already open, otherwise Accounting
+    // shows a disabled ledger and a subledger it cannot reconcile against.
+    if seed_data {
+        match accounting::seed_opening_books(&pool).await {
+            Ok(true) => println!(
+                "Seeded accounting books: opening balances and demo sales posted, posting enabled"
+            ),
+            Ok(false) => {}
+            Err((_, message)) => eprintln!("Accounting seed skipped: {message}"),
+        }
+    }
+
     let uploads_dir = env::var("UPLOADS_DIR").unwrap_or_else(|_| "uploads".to_string());
     let state = AppState {
         db: pool,

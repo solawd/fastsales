@@ -1818,6 +1818,109 @@ pub async fn post_opening_balances(
     ))
 }
 
+/// Opens the books on the go-live date for a freshly seeded install: posts the starting
+/// inventory as capital, journals the seeded sales, then enables posting. Everything runs
+/// in one transaction, so a failure leaves the ledger exactly as it was and the go-live
+/// card can be used instead.
+pub async fn seed_opening_books(pool: &PgPool) -> ApiResult<bool> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+
+    // Locks the settings row so two replicas booting at once cannot both seed.
+    let row = sqlx::query(
+        "SELECT go_live_date, posting_enabled FROM accounting_settings WHERE id FOR UPDATE",
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let Some(go_live) = row.get::<Option<NaiveDate>, _>("go_live_date") else {
+        return Ok(false);
+    };
+    if row.get::<bool, _>("posting_enabled") {
+        return Ok(false);
+    }
+    let entries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_entries")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    if entries > 0 {
+        return Ok(false);
+    }
+
+    // Same predicate as the catch-up, so the cost capitalised is exactly the cost relieved.
+    let sale_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM sales WHERE journal_entry_id IS NULL AND status = 'posted' \
+            AND date_and_time::date >= $1 ORDER BY date_and_time",
+    )
+    .bind(go_live)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let pending_cost: i64 = if sale_ids.is_empty() {
+        0
+    } else {
+        sqlx::query_scalar(
+            "SELECT COALESCE(SUM(cost_total_cents), 0)::BIGINT FROM sale_items \
+              WHERE voided_at IS NULL AND sale_id = ANY($1)",
+        )
+        .bind(&sale_ids)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?
+    };
+    let stock_value: i64 =
+        sqlx::query_scalar("SELECT COALESCE(SUM(value_cents), 0)::BIGINT FROM stock_levels")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    let poster: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM staff WHERE role = 'admin' ORDER BY staff_id LIMIT 1")
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
+    // Opening inventory is the pre-sale value: the demo sales are journalised below, and
+    // capitalising only the current value would let COGS push the ledger below the
+    // stock subledger.
+    let opening = stock_value + pending_cost;
+    let mut lines = Vec::new();
+    if opening > 0 {
+        lines.push(PostingLine::debit(accounts::INVENTORY, opening).with_memo("Opening stock"));
+        lines.push(
+            PostingLine::credit(accounts::OPENING_EQUITY, opening).with_memo("Capital introduced"),
+        );
+    }
+    post_entry(
+        &mut tx,
+        go_live,
+        PostingSource::OpeningBalance,
+        opening_balance_source_id(go_live),
+        "original",
+        None,
+        "Opening balances",
+        poster,
+        &lines,
+    )
+    .await?;
+
+    for sale_id in &sale_ids {
+        post_sale_in_tx(&mut tx, *sale_id, poster).await?;
+    }
+
+    // Enabled last: a half-open ledger is impossible.
+    sqlx::query(
+        "UPDATE accounting_settings SET posting_enabled = TRUE, updated_at = now() WHERE id",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(true)
+}
+
 #[utoipa::path(post, path = "/api/accounting/post-pending", tag = "Accounting",
     security(("bearer_auth" = [])),
     responses((status = 200, description = "Catch-up result", body = PostPendingResult)))]
