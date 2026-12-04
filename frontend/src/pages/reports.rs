@@ -1,7 +1,7 @@
 use leptos::*;
 use chrono::prelude::*;
 use shared::models::{TopProduct, ProductSalesSummary};
-use crate::components::location_filter::{push_location_param, LocationFilter};
+use crate::components::location_filter::LocationFilter;
 use crate::utils::CURRENCY;
 #[cfg(target_arch = "wasm32")]
 use gloo_net::http::Request;
@@ -25,6 +25,10 @@ pub fn SalesReportsPage() -> impl IntoView {
     let (product_sales, _set_product_sales) = create_signal(Vec::<ProductSalesSummary>::new());
     let (total_period_sales, set_total_period_sales) = create_signal(0i64);
     let selected_location = create_rw_signal(String::new());
+    let (loading, set_loading) = create_signal(false);
+    // Bumped on every fetch so a slow response from an older range cannot overwrite
+    // the results of a newer one.
+    let (fetch_seq, set_fetch_seq) = create_signal(0u32);
 
     
     // Fetch Data Effect
@@ -32,27 +36,33 @@ pub fn SalesReportsPage() -> impl IntoView {
         let _s_date = start_date.get();
         let _e_date = end_date.get();
         let _location = selected_location.get();
+
+        let seq = fetch_seq.get_untracked() + 1;
+        set_fetch_seq.set(seq);
         
         #[cfg(target_arch = "wasm32")]
         spawn_local(async move {
+            set_loading.set(true);
+
             let token = web_sys::window().unwrap().local_storage().unwrap().unwrap().get_item("jwt_token").unwrap().unwrap_or_default();
             
             // Build Query Params for Stats
-            let mut stats_query = String::new();
-            if !_s_date.is_empty() { stats_query.push_str(&format!("start_date={}&", _s_date)); }
-            if !_e_date.is_empty() {
-                stats_query.push_str(&format!("end_date={}&", _e_date));
-            }
-            push_location_param(&mut stats_query, &_location);
+            let mut query_parts = Vec::new();
+            if !_s_date.is_empty() { query_parts.push(format!("start_date={}", _s_date)); }
+            if !_e_date.is_empty() { query_parts.push(format!("end_date={}", _e_date)); }
+            if !_location.is_empty() { query_parts.push(format!("location_id={}", _location)); }
+            let stats_query = query_parts.join("&");
             
             // Fetch Sales By Product
             if let Ok(resp) = Request::get(&format!("/api/sales/stats/by_product?{}", stats_query))
                 .header("Authorization", &format!("Bearer {}", token))
                 .send().await {
                  if let Ok(data) = resp.json::<Vec<ProductSalesSummary>>().await {
-                     let total: i64 = data.iter().map(|d| d.total_amount_cents).sum();
-                     set_total_period_sales.set(total);
-                     _set_product_sales.set(data);
+                     if fetch_seq.get_untracked() == seq {
+                         let total: i64 = data.iter().map(|d| d.total_amount_cents).sum();
+                         set_total_period_sales.set(total);
+                         _set_product_sales.set(data);
+                     }
                  }
             }
             
@@ -61,8 +71,14 @@ pub fn SalesReportsPage() -> impl IntoView {
                 .header("Authorization", &format!("Bearer {}", token))
                 .send().await {
                  if let Ok(data) = resp.json::<Vec<TopProduct>>().await {
-                     _set_top_products.set(data);
+                     if fetch_seq.get_untracked() == seq {
+                         _set_top_products.set(data);
+                     }
                  }
+            }
+
+            if fetch_seq.get_untracked() == seq {
+                set_loading.set(false);
             }
         });
     });
@@ -77,7 +93,7 @@ pub fn SalesReportsPage() -> impl IntoView {
                 </div>
                 
                 // Pane 1: Date Filters
-                <div style="background: var(--bg-surface); padding: 1.5rem; border-radius: var(--radius-lg); border: 1px solid var(--border-subtle); display: flex; align-items: flex-end; gap: 1rem;">
+                <div style="background: var(--bg-surface); padding: 1.5rem; border-radius: var(--radius-lg); border: 1px solid var(--border-subtle); display: flex; align-items: flex-end; gap: 1rem; flex-wrap: wrap;">
                     <div style="flex: 1;">
                         <label style="display: block; margin-bottom: 0.5rem; color: var(--text-muted); font-size: 0.9rem;">"Start Date"</label>
                         <input type="date"
@@ -98,12 +114,17 @@ pub fn SalesReportsPage() -> impl IntoView {
                     <div>
                         <button 
                             on:click=move |_| {
-                                set_start_date.set(input_start_date.get());
-                                set_end_date.set(input_end_date.get());
+                                // Both dates must land before the fetch effect runs, otherwise
+                                // it fires once with a half-updated range.
+                                batch(move || {
+                                    set_start_date.set(input_start_date.get());
+                                    set_end_date.set(input_end_date.get());
+                                });
                             }
+                            disabled=move || loading.get()
                             style="padding: 0.5rem 1.5rem; background: var(--bg-page); color: var(--text-main); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); font-weight: 600; cursor: pointer;"
                         >
-                            "Generate Report"
+                            {move || if loading.get() { "Generating..." } else { "Generate Report" }}
                         </button>
                     </div>
                 </div>

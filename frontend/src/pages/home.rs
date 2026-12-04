@@ -16,6 +16,9 @@ pub fn DashboardPage() -> impl IntoView {
     let (weekly_sales, _set_weekly_sales) = create_signal(Vec::<shared::models::DailySales>::new());
     let (by_location, set_by_location) = create_signal(Vec::<LocationSalesSummary>::new());
     let selected_location = create_rw_signal(String::new());
+    // Bumped on every fetch so a slow response for a previous store cannot overwrite
+    // the cards for the store that is selected now.
+    let (fetch_seq, set_fetch_seq) = create_signal(0u32);
     
     let _navigate = leptos_router::use_navigate();
 
@@ -24,6 +27,9 @@ pub fn DashboardPage() -> impl IntoView {
         // Read before spawning: signal reads inside the async block are not tracked,
         // so this is what re-runs the effect when the store picker changes.
         let _location = selected_location.get();
+
+        let seq = fetch_seq.get_untracked() + 1;
+        set_fetch_seq.set(seq);
 
         #[cfg(target_arch = "wasm32")]
         spawn_local(async move {
@@ -46,7 +52,9 @@ pub fn DashboardPage() -> impl IntoView {
                      return;
                  }
                  if let Ok(stats) = resp.json::<SalesStats>().await {
-                     _set_today_sales.set(stats);
+                     if fetch_seq.get_untracked() == seq {
+                         _set_today_sales.set(stats);
+                     }
                  }
             }
 
@@ -59,7 +67,9 @@ pub fn DashboardPage() -> impl IntoView {
                      return;
                  }
                  if let Ok(stats) = resp.json::<Vec<shared::models::DailySales>>().await {
-                     _set_weekly_sales.set(stats);
+                     if fetch_seq.get_untracked() == seq {
+                         _set_weekly_sales.set(stats);
+                     }
                  }
             }
 
@@ -74,10 +84,12 @@ pub fn DashboardPage() -> impl IntoView {
                     .header("Authorization", &format!("Bearer {}", token))
                     .send().await {
                      if let Ok(data) = resp.json::<Vec<LocationSalesSummary>>().await {
-                         set_by_location.set(data);
+                         if fetch_seq.get_untracked() == seq {
+                             set_by_location.set(data);
+                         }
                      }
                 }
-            } else {
+            } else if fetch_seq.get_untracked() == seq {
                 set_by_location.set(Vec::new());
             }
         });
