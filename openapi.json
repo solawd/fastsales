@@ -2161,8 +2161,12 @@
         ],
         "properties": {
           "fiscal_year_start_month": {
-            "type": "integer",
-            "format": "int32"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Omitted leaves the stored fiscal year start untouched."
           },
           "go_live_date": {
             "type": [

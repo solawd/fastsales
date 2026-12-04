@@ -46,7 +46,7 @@ pub fn Sidebar() -> impl IntoView {
             </div>
             <nav style=nav_style>
                 <ul style=ul_style>
-                    <Show when=move || role.get() != "pos">
+                    <Show when=move || role.get() == "admin">
                     <li>
                         <A href="/dashboard" class={move || if location.pathname.get() == "/dashboard" || location.pathname.get() == "/" { "sidebar-link active" } else { "sidebar-link" }}>
                             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
@@ -54,19 +54,21 @@ pub fn Sidebar() -> impl IntoView {
                         </A>
                     </li>
                     </Show>
+                    <Show when=move || role.get() != "accountant">
                     <li>
                         <A href="/pos" class={move || if location.pathname.get().starts_with("/pos") { "sidebar-link active" } else { "sidebar-link" }}>
                             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"></circle><circle cx="20" cy="21" r="1"></circle><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path></svg>
                             "POS"
                         </A>
                     </li>
+                    </Show>
                     <li>
                         <A href="/transactions-history" class={move || if location.pathname.get().starts_with("/transactions-history") { "sidebar-link active" } else { "sidebar-link" }}>
                             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5h5"></path><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"></path><polyline points="12 7 12 12 15 15"></polyline></svg>
                             "Transactions History"
                         </A>
                     </li>
-                    <Show when=move || role.get() != "pos">
+                    <Show when=move || role.get() == "admin">
                     <li>
                         <A href="/stock" class={move || if location.pathname.get().starts_with("/stock") { "sidebar-link active" } else { "sidebar-link" }}>
                             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"></path><path d="M5 21V7l7-4 7 4v14"></path><path d="M9 21v-6h6v6"></path><path d="M9 10h.01"></path><path d="M15 10h.01"></path></svg>
@@ -92,12 +94,6 @@ pub fn Sidebar() -> impl IntoView {
                         </A>
                     </li>
                     <li>
-                        <A href="/accounting" class={move || if location.pathname.get().starts_with("/accounting") { "sidebar-link active" } else { "sidebar-link" }}>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
-                            "Accounting"
-                        </A>
-                    </li>
-                    <li>
                         <A href="/customers" class={move || if location.pathname.get().starts_with("/customers") { "sidebar-link active" } else { "sidebar-link" }}>
                             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
                             "Customers"
@@ -113,6 +109,14 @@ pub fn Sidebar() -> impl IntoView {
                         <A href="/staff" class={move || if location.pathname.get().starts_with("/staff") { "sidebar-link active" } else { "sidebar-link" }}>
                             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><polyline points="17 11 19 13 23 9"></polyline></svg>
                             "Staff"
+                        </A>
+                    </li>
+                    </Show>
+                    <Show when=move || matches!(role.get().as_str(), "admin" | "accountant")>
+                    <li>
+                        <A href="/accounting" class={move || if location.pathname.get().starts_with("/accounting") { "sidebar-link active" } else { "sidebar-link" }}>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+                            "Accounting"
                         </A>
                     </li>
                     </Show>

@@ -11,7 +11,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::Deserialize;
 use sqlx::postgres::{PgRow, Postgres};
 use sqlx::{PgPool, Row, Transaction};
@@ -211,6 +211,15 @@ fn assert_balanced(lines: &[PostingLine]) -> ApiResult<()> {
     {
         return Err(bad_request(format!(
             "Journal lines must be non-negative (account {})",
+            line.account_code
+        )));
+    }
+    if let Some(line) = lines
+        .iter()
+        .find(|line| line.debit_cents == 0 && line.credit_cents == 0)
+    {
+        return Err(bad_request(format!(
+            "Account {} has no amount; remove the empty line",
             line.account_code
         )));
     }
@@ -715,6 +724,13 @@ pub async fn next_document_number(
         "INV"
     };
     Ok(format!("{prefix}-{fiscal_year}-{next:06}"))
+}
+
+/// One opening entry per fiscal year. Deriving the id from the year means a repeated
+/// submission collides on the journal's unique key instead of posting a second set of
+/// opening balances that the append-only journal could never remove.
+fn opening_balance_source_id(entry_date: NaiveDate) -> Uuid {
+    Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0000u128 | entry_date.year() as u128)
 }
 
 // ---------------------------------------------------------------------------
@@ -1612,14 +1628,29 @@ pub async fn update_settings(
     Json(input): Json<AccountingSettingsInput>,
 ) -> ApiResult<Json<AccountingSummary>> {
     require_admin_api(&claims)?;
-    if !(1..=12).contains(&input.fiscal_year_start_month) {
-        return Err(bad_request(
-            "Fiscal year start month must be between 1 and 12",
-        ));
+    if let Some(month) = input.fiscal_year_start_month {
+        if !(1..=12).contains(&month) {
+            return Err(bad_request(
+                "Fiscal year start month must be between 1 and 12",
+            ));
+        }
     }
 
     let mut tx = state.db.begin().await.map_err(db_err)?;
+    let current_go_live: Option<NaiveDate> =
+        sqlx::query_scalar("SELECT go_live_date FROM accounting_settings WHERE id")
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .flatten();
+    let effective_go_live = input.go_live_date.or(current_go_live);
     if input.posting_enabled {
+        // Without a start date the ledger would be asked to absorb every historical sale.
+        if effective_go_live.is_none() {
+            return Err(bad_request(
+                "Set the go-live date before enabling posting",
+            ));
+        }
         let unposted: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sales WHERE journal_entry_id IS NULL AND status = 'posted' \
                 AND date_and_time::date >= COALESCE((SELECT go_live_date FROM accounting_settings WHERE id), '0001-01-01')",
@@ -1634,14 +1665,15 @@ pub async fn update_settings(
         }
     }
     sqlx::query(
-        // The go-live date is a permanent fact; omitting it keeps the existing one so a
-        // settings save can never silently move the ledger start.
+        // Both the go-live date and the fiscal year start are facts about the books, so
+        // omitting them keeps the stored value instead of resetting it.
         "UPDATE accounting_settings SET posting_enabled = $1, \
                 go_live_date = COALESCE($2, go_live_date), \
-                fiscal_year_start_month = $3, updated_at = now(), updated_by = $4 WHERE id",
+                fiscal_year_start_month = COALESCE($3, fiscal_year_start_month), \
+                updated_at = now(), updated_by = $4 WHERE id",
     )
     .bind(input.posting_enabled)
-    .bind(input.go_live_date)
+    .bind(effective_go_live)
     .bind(input.fiscal_year_start_month)
     .bind(claims.sub.parse::<Uuid>().ok())
     .execute(&mut *tx)
@@ -1750,12 +1782,27 @@ pub async fn post_opening_balances(
         ));
     }
 
+    let source_id = opening_balance_source_id(entry_date);
     let mut tx = state.db.begin().await.map_err(db_err)?;
+    if let Some(existing) = sqlx::query(
+        "SELECT entry_no FROM journal_entries WHERE source_type = $1 AND source_id = $2",
+    )
+    .bind(PostingSource::OpeningBalance.as_str())
+    .bind(source_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    {
+        return Err(conflict(format!(
+            "Opening balances for this fiscal year are already posted as entry #{}",
+            existing.get::<i64, _>("entry_no")
+        )));
+    }
     let posted = post_entry(
         &mut tx,
         entry_date,
         PostingSource::OpeningBalance,
-        Uuid::new_v4(),
+        source_id,
         "original",
         None,
         "Opening balances",
@@ -1779,6 +1826,12 @@ pub async fn post_pending(
     Extension(claims): Extension<Claims>,
 ) -> ApiResult<Json<PostPendingResult>> {
     require_admin_api(&claims)?;
+    if load_settings(&state.db).await?.go_live_date.is_none() {
+        // Without a start date the catch-up would ingest every sale ever recorded.
+        return Err(bad_request(
+            "Set the go-live date before running the posting catch-up",
+        ));
+    }
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM sales WHERE journal_entry_id IS NULL AND status = 'posted' \
             AND date_and_time::date >= COALESCE((SELECT go_live_date FROM accounting_settings WHERE id), '0001-01-01') \
@@ -2119,6 +2172,26 @@ mod tests {
             PostingLine::credit("4000", 400),
         ];
         assert!(assert_balanced(&lines).is_err());
+    }
+
+    #[test]
+    fn zero_value_lines_are_rejected() {
+        let lines = vec![
+            PostingLine::debit("1000", 500),
+            PostingLine::credit("4000", 500),
+            PostingLine::debit("1200", 0),
+        ];
+        assert!(assert_balanced(&lines).is_err());
+    }
+
+    #[test]
+    fn opening_balance_source_id_is_one_per_fiscal_year() {
+        let first = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+        let later = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        let next_year = NaiveDate::from_ymd_opt(2027, 1, 5).unwrap();
+
+        assert_eq!(opening_balance_source_id(first), opening_balance_source_id(later));
+        assert_ne!(opening_balance_source_id(first), opening_balance_source_id(next_year));
     }
 
     #[test]

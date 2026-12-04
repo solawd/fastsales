@@ -1012,7 +1012,14 @@ pub async fn create_sales_transaction(
             .await
             .map_err(|(status, message)| {
                 eprintln!("posting sale {sale_id}: {message}");
-                status
+                // The sale itself is valid but the ledger will not accept it (closed
+                // period, missing period). 422 lets the POS say so instead of blaming
+                // stock, which also answers with 409.
+                if status == StatusCode::CONFLICT {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                } else {
+                    status
+                }
             })?;
     }
 
@@ -1452,7 +1459,7 @@ pub async fn get_weekly_sales_stats(
     let start_date = now - chrono::Duration::days(days_since_monday as i64); // This Monday
     
     let rows = sqlx::query(
-        "SELECT to_char(date(date_of_sale), 'YYYY-MM-DD') AS day, COALESCE(SUM(total_resolved), 0)::bigint AS total, COUNT(*) AS count 
+        "SELECT to_char(date(s.date_of_sale), 'YYYY-MM-DD') AS day, COALESCE(SUM(s.total_resolved), 0)::bigint AS total, COUNT(*) AS count 
          FROM sale_items s
          LEFT JOIN sales ON sales.id = s.sale_id
          WHERE date(s.date_of_sale) >= $1

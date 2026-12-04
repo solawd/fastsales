@@ -357,10 +357,13 @@ pub fn PosPage() -> impl IntoView {
                         }
                     }
                     Ok(res) if res.status() == 409 => {
-                        set_error.set(Some(
-                            "Sale not completed: one or more items no longer have enough stock at this location."
-                                .to_string(),
-                        ));
+                        let detail = res.text().await.unwrap_or_default();
+                        let detail = detail.trim();
+                        set_error.set(Some(if detail.is_empty() {
+                            "Sale not completed: one or more items no longer have enough stock at this location, or the accounting period is closed.".to_string()
+                        } else {
+                            format!("Sale not completed: {detail}")
+                        }));
                         if let Ok(res) = Request::get("/api/stock/me")
                             .header("Authorization", &auth)
                             .send()
@@ -370,6 +373,12 @@ pub fn PosPage() -> impl IntoView {
                                 set_stock_levels.set(list);
                             }
                         }
+                    }
+                    Ok(res) if res.status() == 422 => {
+                        set_error.set(Some(
+                            "Sale not completed: the books would not accept it. The accounting period is probably closed or not yet set up."
+                                .to_string(),
+                        ));
                     }
                     Ok(res) => {
                         set_error.set(Some(format!(

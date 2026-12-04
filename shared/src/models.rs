@@ -824,12 +824,9 @@ pub struct AccountingSettingsInput {
     pub posting_enabled: bool,
     #[serde(default)]
     pub go_live_date: Option<NaiveDate>,
-    #[serde(default = "default_fiscal_year_start_month")]
-    pub fiscal_year_start_month: i32,
-}
-
-fn default_fiscal_year_start_month() -> i32 {
-    1
+    /// Omitted leaves the stored fiscal year start untouched.
+    #[serde(default)]
+    pub fiscal_year_start_month: Option<i32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]

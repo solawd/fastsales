@@ -264,7 +264,7 @@ Role rules:
 - POS users are redirected to `/pos` after login; the web UI hides admin navigation and guards admin routes.
 - Accounting endpoints require the `admin` or `accountant` role. Only `admin` can post manual journals, opening balances, or change accounting settings.
 - New staff default to the `pos` role. Existing accounts are migrated to `pos`, except the seeded `admin` account which is promoted to `admin`.
-- `accountant` accounts can read the books but cannot post manual journals, change accounting settings, void sales, or edit operational data.
+- `accountant` accounts can read the books but cannot post manual journals, change accounting settings, void sales, or edit operational data. They land on `/accounting` after login and see only finance navigation.
 
 To create an admin, set the role to `admin` in the staff form or API payload:
 
@@ -371,15 +371,21 @@ Write endpoints are admin-only:
 
 ### Go-live runbook
 
-Posting starts disabled so no figures are invented. To put a real deployment on the ledger:
+Posting starts disabled so no figures are invented. Admins run the whole sequence from the **Ledger go-live** card at the top of Accounting -> Overview:
 
-1. Set the product unit costs and tax codes in `/products`.
-2. Open `/settings`, fill in the TIN, VAT number, address, and contact details.
-3. `POST /api/accounting/post-pending`, then `PUT /api/accounting/settings` with `posting_enabled: true`.
-4. `POST /api/accounting/opening-balances` with the cash, bank, and inventory balances as of the go-live date. Use the Inventory figure shown on the Accounting overview so the reconciliation ties.
-5. Confirm the Overview tab reports "Ledger and subledger agree" and that the balance sheet states "Assets equal liabilities plus equity."
+1. Set product unit costs and tax codes in `/products`.
+2. Open `/settings` and fill in the TIN, VAT number, address, and contact details.
+3. In the card, pick a **Go-live date** and save it. Nothing else can proceed until it is set, because without it the catch-up would try to journal the entire sales history.
+4. Review the **Opening balances** lines. The Inventory row is prefilled from the reconciliation gap and a cash row is suggested; adjust both, then post. Any imbalance is parked in `3000 Opening Balance Equity` and the form shows the plug before you submit.
+5. Click **Post pending sales (N)** to journal everything recorded while posting was off. Above 500 sales it asks you to run it again rather than looping.
+6. Click **Enable posting**. The switch is one-way: once on it cannot be turned off from the UI, so the ledger never silently stops recording.
+7. Confirm the Overview reports "Ledger and subledger agree" and the balance sheet states "Assets equal liabilities plus equity".
+
+The API equivalents are `PUT /api/accounting/settings`, `POST /api/accounting/opening-balances`, and `POST /api/accounting/post-pending`, for automation. Opening balances are one entry per fiscal year: a repeated submission returns `409` naming the existing entry instead of posting a second set, which matters because the journal is append-only.
 
 Sales dated before `go_live_date` are excluded from posting and from the close checklist, so historic demo or migrated data never blocks a period close.
+
+A sale attempted while its accounting period is closed is not recorded at all: the whole transaction rolls back. The POS reports it as a ledger rejection rather than a stock problem.
 
 ### Fiscal control
 

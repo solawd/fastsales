@@ -55,12 +55,18 @@ pub fn LoginPage() -> impl IntoView {
                     .await
                 {
                     if let Ok(staff) = response.json::<Staff>().await {
-                        let destination = if staff.role == StaffRole::Pos {
-                            "/pos"
-                        } else {
-                            "/dashboard"
+                        // A full navigation is deliberate: the client-side navigate closure
+                        // is not reliable across the login boundary, and a clean load is
+                        // what the authenticated layout expects anyway.
+                        let destination = match staff.role {
+                            StaffRole::Pos => "/pos",
+                            StaffRole::Accountant => "/accounting",
+                            StaffRole::Admin => "/dashboard",
                         };
-                        navigate(destination, Default::default());
+                        let _ = navigate;
+                        if let Some(window) = web_sys::window() {
+                            let _ = window.location().set_href(destination);
+                        }
                     }
                 }
             });
@@ -114,14 +120,19 @@ pub fn LoginPage() -> impl IntoView {
                         .await
                     {
                         if let Ok(staff) = profile.json::<Staff>().await {
-                            if staff.role == StaffRole::Pos {
-                                destination = "/pos".to_string();
+                            destination = match staff.role {
+                                StaffRole::Pos => "/pos",
+                                StaffRole::Accountant => "/accounting",
+                                StaffRole::Admin => "/dashboard",
                             }
+                            .to_string();
                         }
                     }
                 }
 
-                _navigate(&destination, Default::default());
+                if let Some(window) = web_sys::window() {
+                    let _ = window.location().set_href(&destination);
+                }
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
