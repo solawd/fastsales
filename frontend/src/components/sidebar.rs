@@ -18,8 +18,12 @@ pub fn Sidebar() -> impl IntoView {
             _navigate("/", Default::default());
         }
     };
+    // The nav owns the scrolling: the sidebar is pinned to the viewport, so with
+    // more menu items than vertical space the links would otherwise be clipped
+    // and unreachable on long pages.
     let sidebar_style = "
         width: 250px;
+        flex-shrink: 0;
         background-color: var(--bg-surface);
         border-right: 1px solid var(--border-subtle);
         height: 100vh;
@@ -28,12 +32,18 @@ pub fn Sidebar() -> impl IntoView {
         display: flex;
         flex-direction: column;
         padding: 2rem 1rem;
+        overflow: hidden;
     ";
 
     let nav_style = "
         display: flex;
         flex-direction: column;
         gap: 0.5rem;
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding-right: 0.25rem;
     ";
 
 
@@ -45,7 +55,7 @@ pub fn Sidebar() -> impl IntoView {
 
     view! {
         <aside style=sidebar_style>
-            <div style="margin-bottom: 2rem;">
+            <div style="margin-bottom: 2rem; flex-shrink: 0;">
                 <img src="/fs_logo.png" alt="FastSales Logo" style=logo_style />
             </div>
             <nav style=nav_style>
@@ -126,7 +136,7 @@ pub fn Sidebar() -> impl IntoView {
                     </Show>
                 </ul>
             </nav>
-            <div style="margin-top: auto;">
+            <div style="margin-top: auto; flex-shrink: 0; padding-top: 0.5rem;">
                 <A href="/profile" class={move || if location.pathname.get() == "/profile" { "sidebar-link active" } else { "sidebar-link" }} attr:style="margin-bottom: 0.5rem;">
                     <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
                     "My Profile"
