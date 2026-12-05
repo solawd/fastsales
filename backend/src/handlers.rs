@@ -1263,6 +1263,17 @@ pub async fn list_sales_transactions(
     Extension(claims): Extension<Claims>,
     Query(params): Query<SalesSearchParams>,
 ) -> Result<Json<Vec<Sale>>, StatusCode> {
+    query_sales_transactions(&state.db, &claims, &params)
+        .await
+        .map(Json)
+}
+
+/// Shared filter/query used by the sales history list and the PDF sales report.
+pub(crate) async fn query_sales_transactions(
+    db: &sqlx::PgPool,
+    claims: &Claims,
+    params: &SalesSearchParams,
+) -> Result<Vec<Sale>, StatusCode> {
     let is_admin = StaffRole::from_str(&claims.role)
         .map(|role| role.is_admin())
         .unwrap_or(false);
@@ -1347,7 +1358,7 @@ pub async fn list_sales_transactions(
     sql_query = sql_query.bind(limit).bind(offset);
 
     let rows = sql_query
-    .fetch_all(&state.db)
+    .fetch_all(db)
     .await
     .map_err(map_db_err)?;
 
@@ -1356,7 +1367,7 @@ pub async fn list_sales_transactions(
         sales.push(sale_from_row(&row)?);
     }
 
-    Ok(Json(sales))
+    Ok(sales)
 }
 
 #[utoipa::path(
@@ -2260,7 +2271,9 @@ fn normalized_farewell(value: &str) -> String {
     }
 }
 
-async fn load_business_settings(pool: &sqlx::PgPool) -> Result<BusinessSettings, StatusCode> {
+pub(crate) async fn load_business_settings(
+    pool: &sqlx::PgPool,
+) -> Result<BusinessSettings, StatusCode> {
     let row = sqlx::query(
         "SELECT business_name, receipt_farewell_message, tin, vat_number, address, phone, email, \
                 timezone, tax_enabled, tax_enabled_from FROM business_settings WHERE id = TRUE",

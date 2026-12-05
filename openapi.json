@@ -1067,6 +1067,60 @@
         ]
       }
     },
+    "/api/reports/sales.pdf": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "operationId": "sales_report_pdf",
+        "parameters": [
+          {
+            "name": "start_date",
+            "in": "query",
+            "description": "Inclusive start date (YYYY-MM-DD)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "end_date",
+            "in": "query",
+            "description": "Inclusive end date (YYYY-MM-DD)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "location_id",
+            "in": "query",
+            "description": "Restrict the report to a single store",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "PDF sales report for the selected period",
+            "content": {
+              "application/pdf": {}
+            }
+          },
+          "400": {
+            "description": "The start date is after the end date"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/sales": {
       "get": {
         "tags": [
