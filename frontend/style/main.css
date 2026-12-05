@@ -16,6 +16,7 @@
     --border-focus: #1E3A2F;
 
     /* Spacing & Radius */
+    --control-height: 2.75rem;
     --radius-md: 8px;
     --radius-lg: 12px;
     --radius-full: 9999px;
@@ -101,7 +102,12 @@ h6 {
     color: var(--brand-dark);
 }
 
-/* Forms & Inputs */
+/* Forms & Inputs
+ *
+ * Every control is the same height so an input, a dropdown and a button in one
+ * row line up. Page markup carries a lot of inline padding, hence the
+ * !important overrides on the properties that decide alignment.
+ */
 input[type="text"],
 input[type="number"],
 input[type="email"],
@@ -109,8 +115,22 @@ input[type="password"],
 input[type="search"],
 input[type="date"],
 input[type="tel"],
-textarea,
 select {
+    height: var(--control-height);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 0 0.75rem;
+    font-family: var(--font-body);
+    font-size: 1rem;
+    color: var(--text-main);
+    background-color: var(--bg-surface);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    outline: none;
+    width: 100%;
+    /* Ensure they take full width of container by default */
+}
+
+textarea {
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
     padding: 0.75rem;
@@ -121,7 +141,48 @@ select {
     transition: border-color 0.2s ease, box-shadow 0.2s ease;
     outline: none;
     width: 100%;
-    /* Ensure they take full width of container by default */
+}
+
+/* Draw the chevron ourselves: the native one hugs the border edge and does not
+ * follow the control's padding. */
+select {
+    appearance: none;
+    -webkit-appearance: none;
+    /* Inline `background:` shorthands on some pages would drop the chevron. */
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5L6 6.5L11 1.5' fill='none' stroke='%235C6B64' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+    background-repeat: no-repeat !important;
+    background-position: right 0.7rem center !important;
+    background-size: 0.7rem auto !important;
+    background-color: var(--bg-surface);
+    padding-right: 2.1rem !important;
+    cursor: pointer;
+}
+
+button,
+.btn-primary,
+.btn-secondary {
+    height: var(--control-height);
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+    font-family: var(--font-body);
+    font-size: 1rem;
+    line-height: 1.2;
+    vertical-align: middle;
+}
+
+/* Card-style buttons (POS product and store tiles) keep their own multi-line
+ * layout instead of the single-line control height. */
+.tile-btn {
+    height: auto !important;
+    padding: 1rem !important;
+    display: flex !important;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    line-height: normal;
 }
 
 input:focus,

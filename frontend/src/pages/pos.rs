@@ -723,6 +723,7 @@ pub fn PosPage() -> impl IntoView {
                                     <button
                                         on:click=move |_| add_to_cart(product_for_click.clone())
                                         disabled=move || disabled_type != ProductType::Service && available_count(product_id) == 0
+                                        class="tile-btn"
                                         style="text-align: left; padding: 1rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-page); cursor: pointer; display: flex; flex-direction: column; gap: 0.35rem;"
                                     >
                                         <span style="font-weight: 600; color: var(--text-heading);">{product.name.clone()}</span>
@@ -976,6 +977,7 @@ pub fn PosPage() -> impl IntoView {
                                                         set_selected_location_name.set(select_name.clone());
                                                         set_error.set(None);
                                                     }
+                                                    class="tile-btn"
                                                     style="text-align: left; padding: 1rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-page); cursor: pointer;"
                                                 >
                                                     <div style="font-weight: 700; color: var(--text-heading);">
