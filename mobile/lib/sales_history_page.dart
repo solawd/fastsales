@@ -2,11 +2,16 @@ import 'package:data_table_2/data_table_2.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'auth_service.dart';
+import 'backend/models/business_settings.dart';
 import 'backend/models/sale.dart';
 import 'backend/services/api_service.dart';
 import 'backend/services/sales_service.dart';
+import 'backend/services/settings_service.dart';
 import 'offline/offline_store.dart';
 import 'offline/sale_sync_service.dart';
+import 'offline/session_location.dart';
+import 'receipts/receipt_data.dart';
+import 'receipts/receipt_printer.dart';
 import 'widgets/app_drawer.dart';
 import 'widgets/common_widgets.dart';
 
@@ -19,6 +24,7 @@ class SalesHistoryPage extends StatefulWidget {
 
 class _SalesHistoryPageState extends State<SalesHistoryPage> {
   final _salesService = SalesService();
+  final _settingsService = SettingsService();
   final _queryController = TextEditingController();
   final _startDateController = TextEditingController();
   final _endDateController = TextEditingController();
@@ -27,6 +33,7 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
   List<PendingSale> _pendingSales = [];
   bool _isLoading = true;
   bool _offlineFallback = false;
+  BusinessSettings _settings = BusinessSettings.defaults;
   String? _errorMessage;
   int _currentPage = 1;
   int _lastQueuedCount = 0;
@@ -37,7 +44,32 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
   void initState() {
     super.initState();
     _loadData();
+    _loadSettings();
     SaleSyncService.maybeInstance?.addListener(_onSyncChanged);
+  }
+
+  Future<void> _loadSettings() async {
+    final settings = await _settingsService.load();
+    if (!mounted) return;
+    setState(() => _settings = settings);
+  }
+
+  Future<void> _printReceipt(Sale sale) async {
+    final receipt = ReceiptData.fromSale(
+      sale,
+      settings: _settings,
+      currencySymbol: AuthService.currencySymbol,
+      storeName: SessionLocation.instance.current?.name ?? '',
+      isCopy: true,
+    );
+    final outcome = await ReceiptPrinter.instance.print(receipt);
+    if (!mounted) return;
+    final message = outcome.message;
+    if (message != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
   }
 
   @override
@@ -207,6 +239,15 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
                       );
                     },
                   ),
+          ),
+          const Divider(),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () => _printReceipt(fullSale),
+              icon: const Icon(Icons.print, size: 18),
+              label: const Text('Print receipt'),
+            ),
           ),
         ],
       ),

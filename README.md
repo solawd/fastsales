@@ -238,6 +238,17 @@ The mobile app keeps recording sales when the device has no connection:
 - The one-hour JWT may expire while sales are queued. The queue is preserved across sign-out and sign-in; after re-authentication the pending sales sync automatically.
 - Sync only runs while the app is open (mobile OSes suspend background timers); reopening or reconnecting resumes it. Clearing app data or reinstalling removes unsynced sales.
 
+## Receipt printing (mobile)
+
+The mobile app prints receipts on a 58 mm thermal roll through the Android print framework:
+
+- Completing a sale opens the system print dialog with a PDF receipt (turn it off under **Profile → Receipt printing → Print after each sale**). The same receipt is always available from the **Print** action in the success message and under **Sales History → transaction → Print receipt**.
+- The receipt carries the business name, address, phone, TIN/VAT from **Settings**, the receipt and invoice numbers, store, cashier, customer, item lines, tax breakdown, payments, and the farewell message.
+- Queued (offline) sales print from the device copy and are marked **NOT SYNCED YET**; reprints from history are marked **COPY**.
+- Android has no silent-print API for third-party apps, so the dialog is confirmed with one tap on the remembered printer. Devices whose printer is exposed only as an Android print service (such as the H10S receipt plugin) work without extra setup.
+- The PDF is sized from the content and ends with 10 mm of blank paper (`ReceiptDocumentBuilder.trailingFeedMm`), because the print head cannot reach the tear bar and the last line would otherwise be clipped.
+- Receipts use the PDF standard font, so non-Latin-1 characters (for example `₵`) may not render; keep the currency symbol to `GHS`-style ASCII.
+
 ## Configuration
 
 Environment variables can be set before starting the backend:

@@ -247,6 +247,9 @@ pub struct Sale {
     pub receipt_number: String,
     pub customer_name: Option<String>,
     pub staff_name: Option<String>,
+    /// Store the sale was made at, for receipts and history.
+    #[serde(default)]
+    pub location_name: Option<String>,
     #[serde(default)]
     pub status: SaleStatus,
     #[serde(default)]

@@ -2,6 +2,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'offline/session_location.dart';
 import 'utils/jwt_utils.dart';
+import 'utils/session_clock.dart';
 
 class AuthService {
   final _storage = const FlutterSecureStorage();
@@ -22,6 +23,7 @@ class AuthService {
   Future<void> deleteToken() async {
     await _storage.delete(key: _tokenKey);
     await _storage.delete(key: _currencyKey);
+    SessionClock.instance.reset();
     _currencySymbol = 'GHS'; // Reset to default
     SessionLocation.instance.clear();
   }
@@ -42,8 +44,10 @@ class AuthService {
     return role is String ? role : null;
   }
 
-  /// Whether the stored JWT has expired according to the device clock.
-  /// Returns false when there is no token (callers handle that separately).
+  /// Whether the stored JWT has expired according to the server clock.
+  /// Returns false when there is no token (callers handle that separately),
+  /// and defers to the server's 401 until a server timestamp has been seen so
+  /// a wrong device date cannot sign the user out on its own.
   Future<bool> isTokenExpired() async {
     final token = await getToken();
     if (token == null) return true;
@@ -54,7 +58,7 @@ class AuthService {
       exp.toInt() * 1000,
       isUtc: true,
     );
-    return expiry.isBefore(DateTime.now().toUtc());
+    return SessionClock.instance.hasExpired(expiry);
   }
 
   Future<void> saveCurrencySymbol(String symbol) async {

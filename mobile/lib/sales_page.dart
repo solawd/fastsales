@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'auth_service.dart';
+import 'backend/models/business_settings.dart';
 import 'backend/models/customer.dart';
 import 'backend/models/location.dart';
 import 'backend/models/product.dart';
@@ -12,11 +13,15 @@ import 'backend/services/customer_service.dart';
 import 'backend/services/location_service.dart';
 import 'backend/services/product_service.dart';
 import 'backend/services/sales_service.dart';
+import 'backend/services/settings_service.dart';
 import 'backend/services/staff_service.dart';
 import 'backend/services/stock_service.dart';
 import 'offline/offline_store.dart';
 import 'offline/sale_sync_service.dart';
 import 'offline/session_location.dart';
+import 'receipts/print_preferences.dart';
+import 'receipts/receipt_data.dart';
+import 'receipts/receipt_printer.dart';
 import 'widgets/app_drawer.dart';
 import 'widgets/common_widgets.dart';
 import 'widgets/product_autocomplete.dart';
@@ -36,6 +41,11 @@ class _SalesPageState extends State<SalesPage> {
   final _authService = AuthService();
   final _locationService = LocationService();
   final _stockService = StockService();
+  final _settingsService = SettingsService();
+  final _printPreferences = PrintPreferences();
+
+  BusinessSettings _settings = BusinessSettings.defaults;
+  bool _autoPrintAfterSale = true;
 
   List<Customer> _customers = [];
   List<Location> _locations = [];
@@ -57,6 +67,8 @@ class _SalesPageState extends State<SalesPage> {
   @override
   void initState() {
     super.initState();
+    _loadSettings();
+    _loadPrintPreference();
     final location = _location;
     if (location == null) {
       _loadLocations();
@@ -137,6 +149,34 @@ class _SalesPageState extends State<SalesPage> {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _loadSettings() async {
+    final settings = await _settingsService.load();
+    if (!mounted) return;
+    setState(() => _settings = settings);
+  }
+
+  Future<void> _loadPrintPreference() async {
+    final autoPrint = await _printPreferences.autoPrintAfterSale();
+    if (!mounted) return;
+    setState(() => _autoPrintAfterSale = autoPrint);
+  }
+
+  ReceiptData _receiptFor(Sale sale) {
+    return ReceiptData.fromSale(
+      sale,
+      settings: _settings,
+      currencySymbol: AuthService.currencySymbol,
+      storeName: _location?.name ?? '',
+    );
+  }
+
+  Future<void> _printReceipt(ReceiptData receipt) async {
+    final outcome = await ReceiptPrinter.instance.print(receipt);
+    if (!mounted) return;
+    final message = outcome.message;
+    if (message != null) _showMessage(message);
   }
 
   Future<void> _loadData() async {
@@ -348,6 +388,7 @@ class _SalesPageState extends State<SalesPage> {
       if (!queued) {
         unawaited(_loadStock(location.id));
       }
+      final receipt = _receiptFor(sale);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -355,8 +396,15 @@ class _SalesPageState extends State<SalesPage> {
                 ? 'Sale saved on this device. It will sync automatically when the connection returns.'
                 : 'Sale processed successfully!',
           ),
+          action: SnackBarAction(
+            label: 'Print',
+            onPressed: () => _printReceipt(receipt),
+          ),
         ),
       );
+      if (_autoPrintAfterSale) {
+        unawaited(_printReceipt(receipt));
+      }
 
       // Reset form
       setState(() {

@@ -3638,6 +3638,13 @@
             ],
             "format": "uuid"
           },
+          "location_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Store the sale was made at, for receipts and history."
+          },
           "payments": {
             "type": "array",
             "items": {

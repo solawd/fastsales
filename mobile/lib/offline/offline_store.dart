@@ -141,6 +141,9 @@ class PendingSale {
       carNumber: input.carNumber,
       receiptNumber: receiptNumber,
       customerId: input.customerId,
+      customerName: customerName,
+      staffName: staffName,
+      locationName: locationName,
       status: status == PendingSaleStatus.failed
           ? 'failed_sync'
           : 'pending_sync',

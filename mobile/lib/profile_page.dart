@@ -6,6 +6,7 @@ import 'backend/services/staff_service.dart';
 import 'config.dart';
 import 'login_page.dart';
 import 'offline/sale_sync_service.dart';
+import 'receipts/print_preferences.dart';
 import 'widgets/app_drawer.dart';
 import 'widgets/common_widgets.dart';
 
@@ -19,6 +20,7 @@ class ProfilePage extends StatefulWidget {
 class _ProfilePageState extends State<ProfilePage> {
   final _staffService = StaffService();
   final _authService = AuthService();
+  final _printPreferences = PrintPreferences();
 
   // Password Update Controllers
   final _newPasswordController = TextEditingController();
@@ -26,12 +28,25 @@ class _ProfilePageState extends State<ProfilePage> {
 
   Staff? _staff;
   bool _isLoading = true;
+  bool _autoPrintAfterSale = true;
   String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
     _loadProfile();
+    _loadPrintPreference();
+  }
+
+  Future<void> _loadPrintPreference() async {
+    final autoPrint = await _printPreferences.autoPrintAfterSale();
+    if (!mounted) return;
+    setState(() => _autoPrintAfterSale = autoPrint);
+  }
+
+  Future<void> _setAutoPrint(bool value) async {
+    setState(() => _autoPrintAfterSale = value);
+    await _printPreferences.setAutoPrintAfterSale(value);
   }
 
   Future<void> _loadProfile() async {
@@ -232,6 +247,33 @@ class _ProfilePageState extends State<ProfilePage> {
                           // Add more fields if available
                         ],
                       ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 32),
+
+                  // Receipt printing settings
+                  Text(
+                    'Receipt Printing',
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.bold,
+                      color: const Color(0xFF0D1F40),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  ContentCard(
+                    child: SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      secondary: const Icon(
+                        Icons.print,
+                        color: Color(0xFF7EBCE7),
+                      ),
+                      title: const Text('Print after each sale'),
+                      subtitle: const Text(
+                        'Opens the print dialog with the receipt as soon as a sale is completed.',
+                      ),
+                      value: _autoPrintAfterSale,
+                      onChanged: _setAutoPrint,
                     ),
                   ),
 

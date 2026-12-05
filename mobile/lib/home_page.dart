@@ -3,12 +3,16 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import 'auth_service.dart';
+import 'backend/models/business_settings.dart';
 import 'backend/models/sale.dart';
 import 'backend/services/api_service.dart';
 import 'backend/services/sales_service.dart';
+import 'backend/services/settings_service.dart';
 import 'backend/services/staff_service.dart';
 import 'offline/sale_sync_service.dart';
 import 'offline/session_location.dart';
+import 'receipts/receipt_data.dart';
+import 'receipts/receipt_printer.dart';
 import 'widgets/app_drawer.dart';
 import 'widgets/common_widgets.dart';
 
@@ -23,19 +27,46 @@ class _HomePageState extends State<HomePage> {
   final _salesService = SalesService();
   final _staffService = StaffService();
   final _authService = AuthService();
+  final _settingsService = SettingsService();
 
   StaffSalesSummary? _salesStats;
   List<Sale> _transactions = [];
   bool _isLoading = true;
   bool _offlineFallback = false;
   int _lastQueuedCount = 0;
+  BusinessSettings _settings = BusinessSettings.defaults;
   String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
     _loadData();
+    _loadSettings();
     SaleSyncService.maybeInstance?.addListener(_onSyncChanged);
+  }
+
+  Future<void> _loadSettings() async {
+    final settings = await _settingsService.load();
+    if (!mounted) return;
+    setState(() => _settings = settings);
+  }
+
+  Future<void> _printReceipt(Sale sale) async {
+    final receipt = ReceiptData.fromSale(
+      sale,
+      settings: _settings,
+      currencySymbol: AuthService.currencySymbol,
+      storeName: SessionLocation.instance.current?.name ?? '',
+      isCopy: true,
+    );
+    final outcome = await ReceiptPrinter.instance.print(receipt);
+    if (!mounted) return;
+    final message = outcome.message;
+    if (message != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
   }
 
   @override
@@ -411,6 +442,15 @@ class _HomePageState extends State<HomePage> {
                       );
                     },
                   ),
+          ),
+          const Divider(),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () => _printReceipt(fullSale),
+              icon: const Icon(Icons.print, size: 18),
+              label: const Text('Print receipt'),
+            ),
           ),
         ],
       ),
