@@ -6,10 +6,15 @@ class ProductAutocomplete extends StatelessWidget {
   final Future<List<Product>> Function(String) onSearch;
   final ValueChanged<Product> onSelected;
 
+  /// Optional location-specific availability. Return null when unknown or for
+  /// services; the product's global stock is used when this is not provided.
+  final int? Function(Product)? stockFor;
+
   const ProductAutocomplete({
     super.key,
     required this.onSearch,
     required this.onSelected,
+    this.stockFor,
   });
 
   @override
@@ -83,7 +88,7 @@ class ProductAutocomplete extends StatelessWidget {
                               ),
                             ),
                             subtitle: Text(
-                              '${option.description}\nStock: ${option.stock} | ${AuthService.currencySymbol} ${(option.priceCents / 100).toStringAsFixed(2)}',
+                              '${option.description}\n${_stockLabel(option, stockFor)} | ${AuthService.currencySymbol} ${(option.priceCents / 100).toStringAsFixed(2)}',
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -102,4 +107,11 @@ class ProductAutocomplete extends StatelessWidget {
       },
     );
   }
+}
+
+String _stockLabel(Product product, int? Function(Product)? stockFor) {
+  if (product.productType == ProductType.service) return 'Service';
+  final available = stockFor?.call(product);
+  if (available == null) return 'Stock: --';
+  return 'Stock: $available';
 }

@@ -275,6 +275,10 @@ impl std::fmt::Display for Sale {
 pub struct SaleInput {
     #[serde(default)]
     pub customer_id: Option<Uuid>,
+    /// Location the sale was made at. When absent, the staff member's assigned
+    /// (or default) location is used.
+    #[serde(default)]
+    pub location_id: Option<Uuid>,
     pub date_and_time: DateTime<Utc>,
     pub sale_items: Vec<SaleItemInput>,
     /// Ignored: the server computes all money from product prices and the tax rules.
@@ -990,4 +994,37 @@ pub struct ReconciliationReport {
     pub as_of: NaiveDate,
     pub rows: Vec<ReconciliationRow>,
     pub all_reconciled: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_sale_json() -> serde_json::Value {
+        serde_json::json!({
+            "date_and_time": "2026-01-01T10:00:00Z",
+            "sale_items": [],
+            "sales_channel": "mobile",
+            "staff_responsible": "00000000-0000-0000-0000-000000000001",
+            "receipt_number": "REC-1"
+        })
+    }
+
+    #[test]
+    fn sale_input_location_is_optional_and_round_trips() {
+        let input: SaleInput = serde_json::from_value(base_sale_json()).unwrap();
+        assert_eq!(input.location_id, None);
+
+        let mut with_location = base_sale_json();
+        with_location["location_id"] =
+            serde_json::json!("00000000-0000-0000-0000-000000000002");
+        let input: SaleInput = serde_json::from_value(with_location).unwrap();
+        assert_eq!(
+            input.location_id,
+            Some(
+                Uuid::parse_str("00000000-0000-0000-0000-000000000002")
+                    .unwrap()
+            )
+        );
+    }
 }

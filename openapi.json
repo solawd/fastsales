@@ -783,6 +783,34 @@
         ]
       }
     },
+    "/api/locations/available": {
+      "get": {
+        "tags": [
+          "Locations"
+        ],
+        "operationId": "list_available_locations",
+        "responses": {
+          "200": {
+            "description": "List active locations a POS user can sell from",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Location"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/locations/{id}": {
       "put": {
         "tags": [
@@ -2153,9 +2181,29 @@
           "Stock"
         ],
         "operationId": "my_stock",
+        "parameters": [
+          {
+            "name": "location_id",
+            "in": "query",
+            "description": "Sell-from location UUID; defaults to the caller's assigned location",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Product name search",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Stock levels at the caller's location",
+            "description": "Stock levels at the selected (or caller's) location",
             "content": {
               "application/json": {
                 "schema": {
@@ -3667,6 +3715,14 @@
           "discount": {
             "type": "integer",
             "format": "int64"
+          },
+          "location_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Location the sale was made at. When absent, the staff member's assigned\n(or default) location is used."
           },
           "payments": {
             "type": "array",

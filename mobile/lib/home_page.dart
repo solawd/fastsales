@@ -4,8 +4,11 @@ import 'package:intl/intl.dart';
 
 import 'auth_service.dart';
 import 'backend/models/sale.dart';
+import 'backend/services/api_service.dart';
 import 'backend/services/sales_service.dart';
 import 'backend/services/staff_service.dart';
+import 'offline/sale_sync_service.dart';
+import 'offline/session_location.dart';
 import 'widgets/app_drawer.dart';
 import 'widgets/common_widgets.dart';
 
@@ -19,16 +22,36 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final _salesService = SalesService();
   final _staffService = StaffService();
+  final _authService = AuthService();
 
   StaffSalesSummary? _salesStats;
   List<Sale> _transactions = [];
   bool _isLoading = true;
+  bool _offlineFallback = false;
+  int _lastQueuedCount = 0;
   String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
     _loadData();
+    SaleSyncService.maybeInstance?.addListener(_onSyncChanged);
+  }
+
+  @override
+  void dispose() {
+    SaleSyncService.maybeInstance?.removeListener(_onSyncChanged);
+    super.dispose();
+  }
+
+  void _onSyncChanged() {
+    final service = SaleSyncService.maybeInstance;
+    if (service == null) return;
+    final count = service.pendingCount + service.failedCount;
+    if (count != _lastQueuedCount) {
+      _lastQueuedCount = count;
+      _loadData();
+    }
   }
 
   Future<void> _loadData() async {
@@ -37,11 +60,25 @@ class _HomePageState extends State<HomePage> {
       _errorMessage = null;
     });
 
+    final syncService = SaleSyncService.maybeInstance;
+    final sessionLocation = SessionLocation.instance.current;
+    final queuedToday = (syncService?.pendingSalesToday ?? const [])
+        .where(
+          (sale) =>
+              sessionLocation == null ||
+              sale.payload['location_id'] == sessionLocation.id,
+        )
+        .toList();
+    final queuedSales = queuedToday.map((sale) => sale.toSale()).toList();
+    _lastQueuedCount =
+        (syncService?.pendingCount ?? 0) + (syncService?.failedCount ?? 0);
+
     try {
       final currentStaff = await _staffService.getCurrentStaff();
-      if (currentStaff == null)
+      final userId = currentStaff?.id ?? await _authService.getStaffId();
+      if (userId == null) {
         throw Exception('Could not resolve staff details');
-      final userId = currentStaff.id;
+      }
 
       final today = DateTime.now();
       final dateStr = DateFormat('yyyy-MM-dd').format(today);
@@ -51,6 +88,7 @@ class _HomePageState extends State<HomePage> {
         startDate: dateStr,
         endDate: dateStr,
         staffId: userId,
+        locationId: sessionLocation?.id,
       );
 
       final stats = statsList.isNotEmpty ? statsList.first : null;
@@ -59,12 +97,43 @@ class _HomePageState extends State<HomePage> {
         userId,
         startDate: dateStr,
         endDate: dateStr,
+        locationId: sessionLocation?.id,
+      );
+
+      final queuedTotal = queuedToday.fold<int>(
+        0,
+        (sum, sale) => sum + sale.totalCents,
       );
 
       if (mounted) {
         setState(() {
-          _salesStats = stats;
-          _transactions = transactions;
+          _salesStats = StaffSalesSummary(
+            staffId: userId,
+            staffName: stats?.staffName ?? currentStaff?.firstName ?? '',
+            totalSalesCents: (stats?.totalSalesCents ?? 0) + queuedTotal,
+            transactionCount:
+                (stats?.transactionCount ?? 0) + queuedToday.length,
+          );
+          _transactions = [...queuedSales, ...transactions];
+          _offlineFallback = false;
+          _isLoading = false;
+        });
+      }
+    } on NetworkException {
+      // Keep the dashboard useful offline: show sales captured on the device.
+      if (mounted) {
+        setState(() {
+          _salesStats = StaffSalesSummary(
+            staffId: '',
+            staffName: '',
+            totalSalesCents: queuedToday.fold<int>(
+              0,
+              (sum, sale) => sum + sale.totalCents,
+            ),
+            transactionCount: queuedToday.length,
+          );
+          _transactions = queuedSales;
+          _offlineFallback = true;
           _isLoading = false;
         });
       }
@@ -80,6 +149,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    final sessionLocation = SessionLocation.instance.current;
     return MainScaffold(
       appBar: AppBar(title: const Text('Fast Sales Dashboard')),
       drawer: const AppDrawer(),
@@ -103,13 +173,27 @@ class _HomePageState extends State<HomePage> {
                     child: Column(
                       children: [
                         Text(
-                          'Today\'s Sales',
+                          sessionLocation == null
+                              ? 'Today\'s Sales'
+                              : 'Today\'s Sales · ${sessionLocation.name}',
+                          textAlign: TextAlign.center,
                           style: Theme.of(context).textTheme.titleLarge
                               ?.copyWith(
                                 fontWeight: FontWeight.bold,
                                 color: const Color(0xFF0D1F40),
                               ),
                         ),
+                        if (_offlineFallback)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 4),
+                            child: Text(
+                              'Offline — showing sales saved on this device',
+                              style: TextStyle(
+                                color: Color(0xFF8A4B00),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
                         const SizedBox(height: 10),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -211,7 +295,30 @@ class _HomePageState extends State<HomePage> {
                                     DataCell(
                                       Text(DateFormat('HH:mm').format(date)),
                                     ),
-                                    DataCell(Text(sale.receiptNumber)),
+                                    DataCell(
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              sale.receiptNumber,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                          if (sale.status != 'posted')
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                left: 6,
+                                              ),
+                                              child: _PendingBadge(
+                                                failed:
+                                                    sale.status ==
+                                                    'failed_sync',
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
                                     DataCell(
                                       Text(
                                         '${AuthService.currencySymbol} ${(sale.totalCents / 100).toStringAsFixed(2)}',
@@ -230,72 +337,107 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _showTransactionDetails(BuildContext context, Sale sale) {
+    final localOnly =
+        sale.status == 'pending_sync' || sale.status == 'failed_sync';
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Transaction ${sale.receiptNumber}'),
-        content: FutureBuilder<Sale>(
-          future: _salesService.getSalesTransaction(sale.id),
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return const SizedBox(
-                height: 100,
-                child: Center(child: CircularProgressIndicator()),
-              );
-            }
-            if (snapshot.hasError) {
-              return Text('Error loading details: ${snapshot.error}');
-            }
-
-            final fullSale = snapshot.data!;
-            return SizedBox(
-              width: double.maxFinite,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Date: ${fullSale.dateAndTime}'),
-                  Text(
-                    'Total: ${AuthService.currencySymbol}${fullSale.totalCents / 100}',
-                  ),
-                  const Divider(),
-                  const Text(
-                    'Items:',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  SizedBox(
-                    height: 200,
-                    child: fullSale.saleItems.isEmpty
-                        ? const Center(child: Text('No items found.'))
-                        : ListView.builder(
-                            shrinkWrap: true,
-                            itemCount: fullSale.saleItems.length,
-                            itemBuilder: (context, index) {
-                              final item = fullSale.saleItems[index];
-                              return ListTile(
-                                title: Text(
-                                  item.productName ??
-                                      'Product Info Unavailable',
-                                ),
-                                subtitle: Text('Qty: ${item.quantity}'),
-                                trailing: Text(
-                                  '${AuthService.currencySymbol}${item.totalCents / 100}',
-                                ),
-                              );
-                            },
-                          ),
-                  ),
-                ],
+        content: localOnly
+            ? _detailsContent(sale, pending: true)
+            : FutureBuilder<Sale>(
+                future: _salesService.getSalesTransaction(sale.id),
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return const SizedBox(
+                      height: 100,
+                      child: Center(child: CircularProgressIndicator()),
+                    );
+                  }
+                  if (snapshot.hasError) {
+                    return Text('Error loading details: ${snapshot.error}');
+                  }
+                  return _detailsContent(snapshot.data!);
+                },
               ),
-            );
-          },
-        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Close'),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _detailsContent(Sale fullSale, {bool pending = false}) {
+    return SizedBox(
+      width: double.maxFinite,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Date: ${fullSale.dateAndTime}'),
+          Text(
+            'Total: ${AuthService.currencySymbol}${fullSale.totalCents / 100}',
+          ),
+          if (pending)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                'Saved on this device — waiting to sync.',
+                style: TextStyle(color: Color(0xFF8A4B00), fontSize: 12),
+              ),
+            ),
+          const Divider(),
+          const Text('Items:', style: TextStyle(fontWeight: FontWeight.bold)),
+          SizedBox(
+            height: 200,
+            child: fullSale.saleItems.isEmpty
+                ? const Center(child: Text('No items found.'))
+                : ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: fullSale.saleItems.length,
+                    itemBuilder: (context, index) {
+                      final item = fullSale.saleItems[index];
+                      return ListTile(
+                        title: Text(
+                          item.productName ?? 'Product Info Unavailable',
+                        ),
+                        subtitle: Text('Qty: ${item.quantity}'),
+                        trailing: Text(
+                          '${AuthService.currencySymbol}${item.totalCents / 100}',
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PendingBadge extends StatelessWidget {
+  final bool failed;
+
+  const _PendingBadge({required this.failed});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: failed ? const Color(0xFFFDECEC) : const Color(0xFFEAF2FB),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        failed ? 'FAILED' : 'PENDING',
+        style: TextStyle(
+          fontSize: 9,
+          fontWeight: FontWeight.bold,
+          color: failed ? const Color(0xFF9B1C1C) : const Color(0xFF0D1F40),
+        ),
       ),
     );
   }

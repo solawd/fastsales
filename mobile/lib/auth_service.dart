@@ -1,5 +1,8 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'offline/session_location.dart';
+import 'utils/jwt_utils.dart';
+
 class AuthService {
   final _storage = const FlutterSecureStorage();
   static const _tokenKey = 'auth_token';
@@ -20,6 +23,38 @@ class AuthService {
     await _storage.delete(key: _tokenKey);
     await _storage.delete(key: _currencyKey);
     _currencySymbol = 'GHS'; // Reset to default
+    SessionLocation.instance.clear();
+  }
+
+  /// The staff UUID from the JWT `sub` claim, without a network round trip.
+  Future<String?> getStaffId() async {
+    final token = await getToken();
+    if (token == null) return null;
+    return JwtUtils.getUserIdFromToken(token);
+  }
+
+  /// The role claim from the stored JWT (`pos`, `admin`, `accountant`).
+  Future<String?> getRole() async {
+    final token = await getToken();
+    if (token == null) return null;
+    final payload = JwtUtils.decode(token);
+    final role = payload?['role'];
+    return role is String ? role : null;
+  }
+
+  /// Whether the stored JWT has expired according to the device clock.
+  /// Returns false when there is no token (callers handle that separately).
+  Future<bool> isTokenExpired() async {
+    final token = await getToken();
+    if (token == null) return true;
+    final payload = JwtUtils.decode(token);
+    final exp = payload?['exp'];
+    if (exp is! num) return false;
+    final expiry = DateTime.fromMillisecondsSinceEpoch(
+      exp.toInt() * 1000,
+      isUtc: true,
+    );
+    return expiry.isBefore(DateTime.now().toUtc());
   }
 
   Future<void> saveCurrencySymbol(String symbol) async {

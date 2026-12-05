@@ -3,7 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'auth_service.dart';
 import 'backend/models/sale.dart';
+import 'backend/services/api_service.dart';
 import 'backend/services/sales_service.dart';
+import 'offline/offline_store.dart';
+import 'offline/sale_sync_service.dart';
 import 'widgets/app_drawer.dart';
 import 'widgets/common_widgets.dart';
 
@@ -21,9 +24,12 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
   final _endDateController = TextEditingController();
 
   List<Sale> _transactions = [];
+  List<PendingSale> _pendingSales = [];
   bool _isLoading = true;
+  bool _offlineFallback = false;
   String? _errorMessage;
   int _currentPage = 1;
+  int _lastQueuedCount = 0;
   final int _pageSize =
       10; // Modified from 20 to 10 so backend and frontend align precisely on 10
 
@@ -31,6 +37,23 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
   void initState() {
     super.initState();
     _loadData();
+    SaleSyncService.maybeInstance?.addListener(_onSyncChanged);
+  }
+
+  @override
+  void dispose() {
+    SaleSyncService.maybeInstance?.removeListener(_onSyncChanged);
+    super.dispose();
+  }
+
+  void _onSyncChanged() {
+    final service = SaleSyncService.maybeInstance;
+    if (service == null) return;
+    final count = service.pendingCount + service.failedCount;
+    if (count != _lastQueuedCount) {
+      _lastQueuedCount = count;
+      _loadData();
+    }
   }
 
   Future<void> _loadData() async {
@@ -38,6 +61,11 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
       _isLoading = true;
       _errorMessage = null;
     });
+
+    final syncService = SaleSyncService.maybeInstance;
+    _pendingSales = syncService?.queuedSales ?? const [];
+    _lastQueuedCount =
+        (syncService?.pendingCount ?? 0) + (syncService?.failedCount ?? 0);
 
     try {
       final transactions = await _salesService.getSalesTransactions(
@@ -55,6 +83,15 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
       if (mounted) {
         setState(() {
           _transactions = transactions;
+          _offlineFallback = false;
+          _isLoading = false;
+        });
+      }
+    } on NetworkException {
+      if (mounted) {
+        setState(() {
+          _transactions = [];
+          _offlineFallback = true;
           _isLoading = false;
         });
       }
@@ -90,79 +127,86 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
   }
 
   void _showTransactionDetails(BuildContext context, Sale sale) {
+    final localOnly =
+        sale.status == 'pending_sync' || sale.status == 'failed_sync';
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Transaction ${sale.receiptNumber}'),
-        content: FutureBuilder<Sale>(
-          future: _salesService.getSalesTransaction(sale.id),
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return const SizedBox(
-                height: 100,
-                child: Center(child: CircularProgressIndicator()),
-              );
-            }
-            if (snapshot.hasError) {
-              return Text('Error loading details: ${snapshot.error}');
-            }
-
-            final fullSale = snapshot.data!;
-            return SizedBox(
-              width: double.maxFinite,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Date: ${DateFormat('yyyy-MM-dd HH:mm').format(DateTime.parse(fullSale.dateAndTime))}',
-                  ),
-                  Text(
-                    'Total: ${AuthService.currencySymbol} ${(fullSale.totalCents / 100).toStringAsFixed(2)}',
-                  ),
-                  if (fullSale.salesChannel.name.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      'Channel: ${fullSale.salesChannel.name.toUpperCase()}',
-                    ),
-                  ],
-
-                  const Divider(),
-                  const Text(
-                    'Items:',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  SizedBox(
-                    height: 200,
-                    child: fullSale.saleItems.isEmpty
-                        ? const Center(child: Text('No items found.'))
-                        : ListView.builder(
-                            shrinkWrap: true,
-                            itemCount: fullSale.saleItems.length,
-                            itemBuilder: (context, index) {
-                              final item = fullSale.saleItems[index];
-                              return ListTile(
-                                title: Text(
-                                  item.productName ??
-                                      'Product Info Unavailable',
-                                ),
-                                subtitle: Text('Qty: ${item.quantity}'),
-                                trailing: Text(
-                                  '${AuthService.currencySymbol} ${(item.totalCents / 100).toStringAsFixed(2)}',
-                                ),
-                              );
-                            },
-                          ),
-                  ),
-                ],
+        content: localOnly
+            ? _detailsContent(sale, pending: true)
+            : FutureBuilder<Sale>(
+                future: _salesService.getSalesTransaction(sale.id),
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return const SizedBox(
+                      height: 100,
+                      child: Center(child: CircularProgressIndicator()),
+                    );
+                  }
+                  if (snapshot.hasError) {
+                    return Text('Error loading details: ${snapshot.error}');
+                  }
+                  return _detailsContent(snapshot.data!);
+                },
               ),
-            );
-          },
-        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _detailsContent(Sale fullSale, {bool pending = false}) {
+    return SizedBox(
+      width: double.maxFinite,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Date: ${DateFormat('yyyy-MM-dd HH:mm').format(DateTime.parse(fullSale.dateAndTime))}',
+          ),
+          Text(
+            'Total: ${AuthService.currencySymbol} ${(fullSale.totalCents / 100).toStringAsFixed(2)}',
+          ),
+          if (fullSale.salesChannel.name.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text('Channel: ${fullSale.salesChannel.name.toUpperCase()}'),
+          ],
+          if (pending)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                'Saved on this device — waiting to sync.',
+                style: TextStyle(color: Color(0xFF8A4B00), fontSize: 12),
+              ),
+            ),
+          const Divider(),
+          const Text('Items:', style: TextStyle(fontWeight: FontWeight.bold)),
+          SizedBox(
+            height: 200,
+            child: fullSale.saleItems.isEmpty
+                ? const Center(child: Text('No items found.'))
+                : ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: fullSale.saleItems.length,
+                    itemBuilder: (context, index) {
+                      final item = fullSale.saleItems[index];
+                      return ListTile(
+                        title: Text(
+                          item.productName ?? 'Product Info Unavailable',
+                        ),
+                        subtitle: Text('Qty: ${item.quantity}'),
+                        trailing: Text(
+                          '${AuthService.currencySymbol} ${(item.totalCents / 100).toStringAsFixed(2)}',
+                        ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),
@@ -245,10 +289,31 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
                   ? Center(child: Text('Error: $_errorMessage'))
                   : Column(
                       children: [
+                        if (_pendingSales.isNotEmpty)
+                          _PendingSalesSection(
+                            sales: _pendingSales,
+                            onTap: (sale) =>
+                                _showTransactionDetails(context, sale.toSale()),
+                          ),
+                        if (_offlineFallback)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 8),
+                            child: Text(
+                              'Offline — showing sales saved on this device only.',
+                              style: TextStyle(
+                                color: Color(0xFF8A4B00),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
                         Expanded(
                           child: _transactions.isEmpty
-                              ? const Center(
-                                  child: Text('No transactions found.'),
+                              ? Center(
+                                  child: Text(
+                                    _offlineFallback
+                                        ? 'No synced transactions available offline.'
+                                        : 'No transactions found.',
+                                  ),
                                 )
                               : Theme(
                                   data: Theme.of(context).copyWith(
@@ -355,6 +420,84 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _PendingSalesSection extends StatelessWidget {
+  final List<PendingSale> sales;
+  final ValueChanged<PendingSale> onTap;
+
+  const _PendingSalesSection({required this.sales, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return ContentCard(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Pending sync (${sales.length})',
+            style: const TextStyle(
+              fontWeight: FontWeight.bold,
+              color: Color(0xFF0D1F40),
+            ),
+          ),
+          const SizedBox(height: 4),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 150),
+            child: ListView.separated(
+              shrinkWrap: true,
+              itemCount: sales.length,
+              separatorBuilder: (context, index) => const Divider(height: 1),
+              itemBuilder: (context, index) {
+                final sale = sales[index];
+                final failed = sale.status == PendingSaleStatus.failed;
+                final created = DateTime.tryParse(sale.createdAt)?.toLocal();
+                final when = created == null
+                    ? sale.createdAt
+                    : DateFormat('MMM d, HH:mm').format(created);
+                return ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  onTap: () => onTap(sale),
+                  title: Text(
+                    sale.receiptNumber,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    '$when · ${sale.currencySymbol} ${(sale.totalCents / 100).toStringAsFixed(2)}',
+                  ),
+                  trailing: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: failed
+                          ? const Color(0xFFFDECEC)
+                          : const Color(0xFFEAF2FB),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      failed ? 'FAILED' : 'PENDING',
+                      style: TextStyle(
+                        fontSize: 9,
+                        fontWeight: FontWeight.bold,
+                        color: failed
+                            ? const Color(0xFF9B1C1C)
+                            : const Color(0xFF0D1F40),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

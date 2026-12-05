@@ -88,6 +88,10 @@ pub fn DashboardLayout() -> impl IntoView {
                         if let Ok(Some(storage)) = window().local_storage() {
                             let _ = storage.remove_item("jwt_token");
                         }
+                        if let Some(storage) = window().session_storage().ok().flatten() {
+                            let _ = storage.remove_item("pos_location_id");
+                            let _ = storage.remove_item("pos_location_name");
+                        }
                         navigate("/", Default::default());
                         return;
                     }

@@ -1,7 +1,7 @@
 use leptos::*;
 use shared::models::{
-    Customer, PaymentInput, PaymentMethod, Product, ProductType, Sale, SaleInput, SaleItemInput,
-    SalesChannel, Staff, StockLevel,
+    Customer, Location, PaymentInput, PaymentMethod, Product, ProductType, Sale, SaleInput,
+    SaleItemInput, SalesChannel, Staff, StockLevel,
 };
 use uuid::Uuid;
 
@@ -12,12 +12,61 @@ use gloo_net::http::Request;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_futures::spawn_local;
 
+#[cfg(target_arch = "wasm32")]
+fn session_storage_get(key: &str) -> String {
+    window()
+        .session_storage()
+        .ok()
+        .flatten()
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn session_storage_get(_key: &str) -> String {
+    String::new()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn session_storage_set(key: &str, value: &str) {
+    if let Some(storage) = window().session_storage().ok().flatten() {
+        let _ = storage.set_item(key, value);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn session_storage_set(_key: &str, _value: &str) {}
+
+#[cfg(target_arch = "wasm32")]
+fn session_storage_clear() {
+    if let Some(storage) = window().session_storage().ok().flatten() {
+        let _ = storage.remove_item("pos_location_id");
+        let _ = storage.remove_item("pos_location_name");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn session_storage_clear() {}
+
 #[derive(Clone, PartialEq, Debug)]
 struct CartItem {
     product_id: Uuid,
     name: String,
     unit_price_cents: i64,
     quantity: i64,
+}
+
+fn stock_message(capacity: i64, location_name: &str) -> String {
+    let where_ = if location_name.is_empty() {
+        "this location"
+    } else {
+        location_name
+    };
+    if capacity <= 0 {
+        format!("No stock at {}.", where_)
+    } else {
+        format!("Only {} available at {}.", capacity, where_)
+    }
 }
 
 #[component]
@@ -38,6 +87,15 @@ pub fn PosPage() -> impl IntoView {
     let (payment_methods, set_payment_methods) = create_signal(Vec::<PaymentMethod>::new());
     let (payment_method, set_payment_method) = create_signal("cash".to_string());
     let (tendered, set_tendered) = create_signal(String::new());
+    let (session_ready, set_session_ready) = create_signal(false);
+    let (selected_location, set_selected_location) = create_signal(String::new());
+    let (selected_location_name, set_selected_location_name) = create_signal(String::new());
+    let (locations, set_locations) = create_signal(Vec::<Location>::new());
+    let (locations_loading, set_locations_loading) = create_signal(false);
+    let (locations_error, set_locations_error) = create_signal(Option::<String>::None);
+    let (locations_refresh, set_locations_refresh) = create_signal(0u32);
+    let (stock_loaded, set_stock_loaded) = create_signal(false);
+    let (stock_attempted, set_stock_attempted) = create_signal(false);
     const RECENT_PAGE_SIZE: usize = 10;
     let recent_pages = move || ((recent.get().len() + RECENT_PAGE_SIZE - 1) / RECENT_PAGE_SIZE).max(1);
     let paged_recent = move || {
@@ -50,6 +108,75 @@ pub fn PosPage() -> impl IntoView {
             .collect::<Vec<_>>()
     };
 
+    #[cfg(target_arch = "wasm32")]
+    create_effect(move |_| {
+        let stored_id = session_storage_get("pos_location_id");
+        let stored_name = session_storage_get("pos_location_name");
+        if !stored_id.is_empty() {
+            set_selected_location.set(stored_id);
+            set_selected_location_name.set(stored_name);
+        }
+        set_session_ready.set(true);
+    });
+
+    // Load the active locations and validate a stored session choice.
+    #[cfg(target_arch = "wasm32")]
+    create_effect(move |_| {
+        let _ = locations_refresh.get();
+        set_locations_loading.set(true);
+        set_locations_error.set(None);
+        spawn_local(async move {
+            let token = window()
+                .local_storage()
+                .ok()
+                .flatten()
+                .and_then(|s| s.get_item("jwt_token").ok().flatten())
+                .unwrap_or_default();
+            let auth = format!("Bearer {}", token);
+            let result = Request::get("/api/locations/available")
+                .header("Authorization", &auth)
+                .send()
+                .await;
+            match result {
+                Ok(res) if res.ok() => match res.json::<Vec<Location>>().await {
+                    Ok(list) => {
+                        let ids: Vec<String> =
+                            list.iter().map(|loc| loc.id.to_string()).collect();
+                        let current = selected_location.get_untracked();
+                        if !current.is_empty() && !ids.contains(&current) {
+                            // The stored store was removed or deactivated.
+                            session_storage_clear();
+                            set_selected_location.set(String::new());
+                            set_selected_location_name.set(String::new());
+                        }
+                        set_locations.set(list);
+                        set_locations_loading.set(false);
+                    }
+                    Err(_) => {
+                        set_locations_error
+                            .set(Some("Could not read the location list.".to_string()));
+                        set_locations_loading.set(false);
+                    }
+                },
+                Ok(_) => {
+                    set_locations_error.set(Some(
+                        "Could not load locations. If this persists, sign in again."
+                            .to_string(),
+                    ));
+                    set_locations_loading.set(false);
+                }
+                Err(_) => {
+                    set_locations_error.set(Some(
+                        "Could not load locations. Check your connection and retry."
+                            .to_string(),
+                    ));
+                    set_locations_loading.set(false);
+                }
+            }
+        });
+    });
+
+    // Staff, product and customer data that does not depend on the store.
     #[cfg(target_arch = "wasm32")]
     create_effect(move |_| {
         spawn_local(async move {
@@ -89,12 +216,6 @@ pub fn PosPage() -> impl IntoView {
                     return;
                 }
             };
-
-            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-            let transactions_url = format!(
-                "/api/staff/{}/transactions?start_date={}&end_date={}",
-                staff.id, today, today
-            );
             set_profile.set(Some(staff));
 
             if let Ok(res) = Request::get("/api/products")
@@ -106,15 +227,6 @@ pub fn PosPage() -> impl IntoView {
                     set_products.set(list);
                 }
             }
-            if let Ok(res) = Request::get("/api/stock/me")
-                .header("Authorization", &auth)
-                .send()
-                .await
-            {
-                if let Ok(list) = res.json::<Vec<StockLevel>>().await {
-                    set_stock_levels.set(list);
-                }
-            }
             if let Ok(res) = Request::get("/api/customers")
                 .header("Authorization", &auth)
                 .send()
@@ -124,7 +236,54 @@ pub fn PosPage() -> impl IntoView {
                     set_customers.set(list);
                 }
             }
-            if let Ok(res) = Request::get(&transactions_url)
+        });
+    });
+
+    // Store-scoped stock and recent sales. Re-runs when the session location is set.
+    #[cfg(target_arch = "wasm32")]
+    create_effect(move |_| {
+        let location = selected_location.get();
+        if location.is_empty() {
+            return;
+        }
+        let Some(staff) = profile.get() else {
+            return;
+        };
+        set_stock_loaded.set(false);
+        set_stock_attempted.set(false);
+        spawn_local(async move {
+            let token = window()
+                .local_storage()
+                .ok()
+                .flatten()
+                .and_then(|s| s.get_item("jwt_token").ok().flatten())
+                .unwrap_or_default();
+            let auth = format!("Bearer {}", token);
+
+            let stock_url = format!("/api/stock/me?location_id={}", location);
+            let stock_loaded_now = match Request::get(&stock_url)
+                .header("Authorization", &auth)
+                .send()
+                .await
+            {
+                Ok(res) if res.ok() => match res.json::<Vec<StockLevel>>().await {
+                    Ok(list) => {
+                        set_stock_levels.set(list);
+                        true
+                    }
+                    Err(_) => false,
+                },
+                _ => false,
+            };
+            set_stock_loaded.set(stock_loaded_now);
+            set_stock_attempted.set(true);
+
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let url = format!(
+                "/api/staff/{}/transactions?start_date={}&end_date={}&location_id={}",
+                staff.id, today, today, location
+            );
+            if let Ok(res) = Request::get(&url)
                 .header("Authorization", &auth)
                 .send()
                 .await
@@ -146,6 +305,12 @@ pub fn PosPage() -> impl IntoView {
         if is_service {
             return i64::MAX;
         }
+        // When the scoped stock could not be loaded, do not cap at zero; the
+        // server validates at checkout. While it is still loading, adding is
+        // blocked by the caller.
+        if !stock_loaded.get() {
+            return i64::MAX;
+        }
         stock_levels
             .get()
             .iter()
@@ -156,6 +321,10 @@ pub fn PosPage() -> impl IntoView {
 
     let add_to_cart = move |product: Product| {
         set_error.set(None);
+        if !stock_loaded.get() && !stock_attempted.get() {
+            set_error.set(Some("Loading stock for this location...".to_string()));
+            return;
+        }
         let cap = available_count(product.id);
         let in_cart = cart
             .get()
@@ -164,7 +333,7 @@ pub fn PosPage() -> impl IntoView {
             .map(|item| item.quantity)
             .unwrap_or(0);
         if in_cart >= cap {
-            set_error.set(Some(format!("Only {} available at your location.", cap)));
+            set_error.set(Some(stock_message(cap, &selected_location_name.get())));
             return;
         }
         set_cart.update(|items| {
@@ -183,6 +352,10 @@ pub fn PosPage() -> impl IntoView {
 
     let change_quantity = move |product_id: Uuid, delta: i64| {
         if delta > 0 {
+            if !stock_loaded.get() && !stock_attempted.get() {
+                set_error.set(Some("Loading stock for this location...".to_string()));
+                return;
+            }
             let cap = available_count(product_id);
             let current = cart
                 .get()
@@ -191,7 +364,7 @@ pub fn PosPage() -> impl IntoView {
                 .map(|item| item.quantity)
                 .unwrap_or(0);
             if current + delta > cap {
-                set_error.set(Some(format!("Only {} available at your location.", cap)));
+                set_error.set(Some(stock_message(cap, &selected_location_name.get())));
                 return;
             }
         }
@@ -228,6 +401,16 @@ pub fn PosPage() -> impl IntoView {
                 return;
             }
         };
+
+        let location = selected_location.get();
+        let location_id = Uuid::parse_str(&location).ok();
+        if location_id.is_none() {
+            set_error.set(Some(
+                "Choose the store you are selling from before completing the sale."
+                    .to_string(),
+            ));
+            return;
+        }
 
         let customer_id = if selected_customer.get().is_empty() {
             None
@@ -272,6 +455,7 @@ pub fn PosPage() -> impl IntoView {
 
         let input = SaleInput {
             customer_id,
+            location_id,
             date_and_time: now,
             sale_items,
             total_cents: total,
@@ -334,8 +518,8 @@ pub fn PosPage() -> impl IntoView {
 
                         let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
                         let url = format!(
-                            "/api/staff/{}/transactions?start_date={}&end_date={}",
-                            staff_id, today, today
+                            "/api/staff/{}/transactions?start_date={}&end_date={}&location_id={}",
+                            staff_id, today, today, location
                         );
                         if let Ok(res) = Request::get(&url)
                             .header("Authorization", &auth)
@@ -346,15 +530,26 @@ pub fn PosPage() -> impl IntoView {
                                 set_recent.set(list);
                             }
                         }
-                        if let Ok(res) = Request::get("/api/stock/me")
+                        let stock_url = format!("/api/stock/me?location_id={}", location);
+                        let refreshed = match Request::get(&stock_url)
                             .header("Authorization", &auth)
                             .send()
                             .await
                         {
-                            if let Ok(list) = res.json::<Vec<StockLevel>>().await {
-                                set_stock_levels.set(list);
-                            }
-                        }
+                            Ok(res) if res.ok() => match res
+                                .json::<Vec<StockLevel>>()
+                                .await
+                            {
+                                Ok(list) => {
+                                    set_stock_levels.set(list);
+                                    true
+                                }
+                                Err(_) => false,
+                            },
+                            _ => false,
+                        };
+                        set_stock_loaded.set(refreshed);
+                        set_stock_attempted.set(true);
                     }
                     Ok(res) if res.status() == 409 => {
                         let detail = res.text().await.unwrap_or_default();
@@ -364,15 +559,35 @@ pub fn PosPage() -> impl IntoView {
                         } else {
                             format!("Sale not completed: {detail}")
                         }));
-                        if let Ok(res) = Request::get("/api/stock/me")
+                        let stock_url = format!("/api/stock/me?location_id={}", location);
+                        let refreshed = match Request::get(&stock_url)
                             .header("Authorization", &auth)
                             .send()
                             .await
                         {
-                            if let Ok(list) = res.json::<Vec<StockLevel>>().await {
-                                set_stock_levels.set(list);
-                            }
-                        }
+                            Ok(res) if res.ok() => match res
+                                .json::<Vec<StockLevel>>()
+                                .await
+                            {
+                                Ok(list) => {
+                                    set_stock_levels.set(list);
+                                    true
+                                }
+                                Err(_) => false,
+                            },
+                            _ => false,
+                        };
+                        set_stock_loaded.set(refreshed);
+                        set_stock_attempted.set(true);
+                    }
+                    Ok(res) if res.status() == 400 => {
+                        session_storage_clear();
+                        set_selected_location.set(String::new());
+                        set_selected_location_name.set(String::new());
+                        set_error.set(Some(
+                            "The selected store is no longer available. Choose a store to continue."
+                                .to_string(),
+                        ));
                     }
                     Ok(res) if res.status() == 422 => {
                         set_error.set(Some(
@@ -432,6 +647,11 @@ pub fn PosPage() -> impl IntoView {
                             None => "Loading staff...".to_string(),
                         }}
                     </p>
+                    <Show when=move || !selected_location_name.get().is_empty()>
+                        <p style="margin: 0.35rem 0 0; font-weight: 600; color: var(--brand-dark);">
+                            {move || format!("Location: {}", selected_location_name.get())}
+                        </p>
+                    </Show>
                 </div>
                 <div style="font-size: 1.5rem; font-weight: 700; color: var(--brand-dark);">
                     {move || format!("{} {:.2}", CURRENCY, total_cents() as f64 / 100.0)}
@@ -461,6 +681,15 @@ pub fn PosPage() -> impl IntoView {
             <Show when=move || error.get().is_some()>
                 <div style="padding: 0.875rem 1rem; background: #fef2f2; border: 1px solid #ef4444; color: #991b1b; border-radius: var(--radius-md);">
                     {move || error.get().unwrap_or_default()}
+                </div>
+            </Show>
+            <Show when=move || {
+                stock_attempted.get()
+                    && !stock_loaded.get()
+                    && !selected_location.get().is_empty()
+            }>
+                <div style="padding: 0.875rem 1rem; background: #fffbeb; border: 1px solid #f59e0b; color: #92400e; border-radius: var(--radius-md);">
+                    "Location stock could not be loaded. You can still record sales; the server will validate stock at checkout."
                 </div>
             </Show>
 
@@ -679,6 +908,94 @@ pub fn PosPage() -> impl IntoView {
                     </button>
                 </div>
             </div>
+
+            {move || {
+                if !session_ready.get() {
+                    view! {
+                        <div style="position: fixed; inset: 0; background: var(--bg-page); z-index: 2000; display: flex; align-items: center; justify-content: center; color: var(--text-muted);">
+                            "Loading session..."
+                        </div>
+                    }.into_view()
+                } else if selected_location.get().is_empty() {
+                    view! {
+                        <div style="position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); z-index: 2000; display: flex; align-items: center; justify-content: center; padding: 2rem; overflow: auto;">
+                            <div style="width: 100%; max-width: 720px; background: var(--bg-surface); border-radius: var(--radius-lg); padding: 2rem; box-shadow: 0 20px 45px rgba(15, 23, 42, 0.25);">
+                                <h2 style="margin: 0 0 0.25rem; font-size: 1.5rem; color: var(--text-heading);">
+                                    "Choose your location"
+                                </h2>
+                                <p style="margin: 0 0 1.5rem; color: var(--text-muted);">
+                                    "You will sell from this store for the rest of the session. Sign in again to change it."
+                                </p>
+                                <Show when=move || locations_loading.get()>
+                                    <p style="color: var(--text-muted);">"Loading locations..."</p>
+                                </Show>
+                                <Show when=move || locations_error.get().is_some()>
+                                    <div style="padding: 0.75rem 1rem; background: #fef2f2; border: 1px solid #ef4444; color: #991b1b; border-radius: var(--radius-md); margin-bottom: 1rem;">
+                                        {move || locations_error.get().unwrap_or_default()}
+                                    </div>
+                                    <button
+                                        on:click=move |_| set_locations_refresh.update(|n| *n += 1)
+                                        style="padding: 0.55rem 1rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-page); font-weight: 600; cursor: pointer;"
+                                    >
+                                        "Retry"
+                                    </button>
+                                </Show>
+                                <Show when=move || {
+                                    !locations_loading.get()
+                                        && locations_error.get().is_none()
+                                        && locations.get().is_empty()
+                                }>
+                                    <p style="color: var(--text-muted);">
+                                        "No active locations are available. Ask an administrator to set one up."
+                                    </p>
+                                </Show>
+                                <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0.75rem; margin-top: 1rem;">
+                                    <For
+                                        each=move || locations.get()
+                                        key=|location| location.id
+                                        children=move |location| {
+                                            let name = location.name.clone();
+                                            let select_id = location.id.to_string();
+                                            let select_name = name.clone();
+                                            let details = if location.address.trim().is_empty() {
+                                                format!("{} · {}", location.code, location.location_type)
+                                            } else {
+                                                format!(
+                                                    "{} · {} · {}",
+                                                    location.code,
+                                                    location.location_type,
+                                                    location.address.trim()
+                                                )
+                                            };
+                                            view! {
+                                                <button
+                                                    on:click=move |_| {
+                                                        session_storage_set("pos_location_id", &select_id);
+                                                        session_storage_set("pos_location_name", &select_name);
+                                                        set_selected_location.set(select_id.clone());
+                                                        set_selected_location_name.set(select_name.clone());
+                                                        set_error.set(None);
+                                                    }
+                                                    style="text-align: left; padding: 1rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-page); cursor: pointer;"
+                                                >
+                                                    <div style="font-weight: 700; color: var(--text-heading);">
+                                                        {name.clone()}
+                                                    </div>
+                                                    <div style="color: var(--text-muted); font-size: 0.85rem; margin-top: 0.25rem;">
+                                                        {details.clone()}
+                                                    </div>
+                                                </button>
+                                            }
+                                        }
+                                    />
+                                </div>
+                            </div>
+                        </div>
+                    }.into_view()
+                } else {
+                    ().into_view()
+                }
+            }}
         </div>
     }
 }

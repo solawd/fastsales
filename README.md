@@ -23,6 +23,7 @@ FastSales is a sales management system with a Rust API, a Leptos web interface, 
 - Staff management with Admin/Accountant/POS roles, location assignment, and staff transaction history
 - Business settings for the receipt business name, farewell message, tax identity, and the `Enable Taxation` switch
 - Dedicated POS portal with a product cart, payment method selection, tendered amount and change, and paginated recent sales (10 per page)
+- POS store selection: staff choose the store they are selling from after login; stock, sales and recent POS transactions stay scoped to that store for the session
 - Print-ready 80mm receipt view with business identity, invoice number, tax breakdown, tender lines, and browser printing from POS success and Transaction Details
 - Dashboard views with a store picker and a per-store breakdown of today's sales
 - Sales reports with date and store filters, top products, and sales summaries
@@ -34,6 +35,8 @@ FastSales is a sales management system with a Rust API, a Leptos web interface, 
 - Dashboard with the current staff member's sales for the day
 - Product browsing and management
 - Sales entry and sales history, with sales deducted from the staff member's assigned location stock
+- Offline sales: the POS keeps working without a connection, caches products/customers/staff, and syncs queued sales automatically when the connection returns
+- Session store selection for the POS, with cached locations and per-store stock for offline sales
 - Profile and sign-out flows
 - Configurable API base URL
 - Currency symbol display
@@ -204,6 +207,36 @@ flutter run -d web-server --web-port=8088 \
 ```
 
 The backend enables permissive CORS so Flutter web builds can call the API from their dev-server origin.
+
+## POS location selection
+
+When a staff member opens the POS (the web `/pos` portal or the mobile Sales screen) they
+must first choose the store they are selling from:
+
+- The picker lists all **active locations**. The choice is fixed for that session and is cleared
+  on login and logout; the web stores it in `sessionStorage` (a new tab prompts again) and the
+  mobile app keeps it in memory (an app restart prompts again).
+- The chosen location is sent as `location_id` on every sale and is used for stock checks and
+  deduction, weighted-average cost of goods sold, invoice numbering, payments and ledger
+  posting.
+- `/api/stock/me?location_id=…` returns that store's stock, and the POS caps cart quantities to
+  it. The server still validates stock at checkout (HTTP 409).
+- Recent POS sales are filtered to the store as well. POS-role users land straight on the POS
+  after login; admins/accountants choose a store when they open it.
+- A sale keeps the store it was captured at, including offline mobile sales that sync later. If
+  the store is deactivated before the sync, the sale is retained as failed for review.
+
+## Offline mode (mobile)
+
+The mobile app keeps recording sales when the device has no connection:
+
+- The product catalogue, customer list, and signed-in staff profile are cached on the device after a successful login or connectivity refresh. The POS product search and customer picker fall back to these snapshots when the API is unreachable.
+- Tapping **Complete Sale** while offline stores the sale in a local outbox and shows "sale saved on this device". The cart's unit prices are captured with the sale, so later catalogue price changes do not alter what the customer was charged.
+- When connectivity returns (or on app resume, re-login, or a manual **Retry now**), queued sales are posted to `POST /api/sales_transactions` in the order they were captured. Each sale keeps its original receipt number, which the backend uses as an idempotency key, so retries never create duplicates.
+- An app-wide banner shows offline/pending/failed state. Tapping it lists queued sales, with retry and (for failed entries) discard actions.
+- A sale the server rejects (for example, insufficient stock or a closed accounting period) is kept as **failed** with the server's reason rather than discarded. If a different staff member signs in on the device, their queued sales are blocked until the original staff member returns rather than being reassigned.
+- The one-hour JWT may expire while sales are queued. The queue is preserved across sign-out and sign-in; after re-authentication the pending sales sync automatically.
+- Sync only runs while the app is open (mobile OSes suspend background timers); reopening or reconnecting resumes it. Clearing app data or reinstalling removes unsynced sales.
 
 ## Configuration
 
@@ -496,9 +529,9 @@ curl http://127.0.0.1:3000/api/products \
 | Products | Any staff: `GET /api/products`, `GET /api/products/:id`; admin only: `POST`, `PUT`, `DELETE` |
 | Customers | Any staff: `GET /api/customers`, `GET /api/customers/:id`; admin only: `POST`, `PUT`, `DELETE` |
 | Sales items | Any staff: `POST /api/sales`; admin only: `GET /api/sales`, `GET/PUT/DELETE /api/sales/:id` |
-| Sales transactions | Any staff: `GET/POST /api/sales_transactions` (POS results are limited to their own records), `GET /api/sales_transactions/:id` (POS only own); admin only: `DELETE /api/sales_transactions/:id` (void with a required reason) |
-| Locations | Admin only: `GET/POST /api/locations`, `PUT/DELETE /api/locations/:id` |
-| Stock | Admin only: `GET /api/stock`, `POST /api/stock/adjustments`, `POST /api/stock/transfers`, `GET /api/stock/movements`; any authenticated staff: `GET /api/stock/me` |
+| Sales transactions | Any staff: `GET/POST /api/sales_transactions` (an optional `location_id` on the sale selects the selling store) (POS results are limited to their own records), `GET /api/sales_transactions/:id` (POS only own); admin only: `DELETE /api/sales_transactions/:id` (void with a required reason) |
+| Locations | Any staff: `GET /api/locations/available` (active stores for the POS picker); admin only: `GET/POST /api/locations`, `PUT/DELETE /api/locations/:id` |
+| Stock | Admin only: `GET /api/stock`, `POST /api/stock/adjustments`, `POST /api/stock/transfers`, `GET /api/stock/movements`; any authenticated staff: `GET /api/stock/me` (optional `location_id`) |
 | Sales reports | Admin only: today's/weekly stats, top products, product sales summaries, and the per-store breakdown; every report accepts an optional `location_id` filter |
 | Staff | Admin only: `GET/POST /api/staff`, `GET/DELETE /api/staff/:id`; any staff: update own profile via `PUT /api/staff/:id` (role and location cannot be changed by POS staff) |
 | Files | Admin only: `POST /api/upload` |

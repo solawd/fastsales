@@ -823,7 +823,13 @@ pub async fn create_sales_transaction(
         Uuid::parse_str(&claims.sub).map_err(|_| StatusCode::UNAUTHORIZED)?
     };
 
-    let sale_actor = stock::resolve_actor_for_staff(&state.db, staff_responsible).await?;
+    let mut sale_actor = stock::resolve_actor_for_staff(&state.db, staff_responsible).await?;
+    if let Some(location_id) = input.location_id {
+        let (_, location_name) =
+            stock::require_active_location(&state.db, location_id).await?;
+        sale_actor.location_id = location_id;
+        sale_actor.location_name = location_name;
+    }
     let performer = stock::resolve_actor(&state.db, &claims)
         .await
         .unwrap_or_else(|_| sale_actor.clone());

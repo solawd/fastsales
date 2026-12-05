@@ -1,15 +1,20 @@
+import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'dart:async';
 
 import 'auth_service.dart';
 import 'backend/services/config_service.dart';
 import 'config.dart';
 import 'home_page.dart';
+import 'offline/sale_sync_service.dart';
+import 'sales_page.dart';
 import 'widgets/common_widgets.dart';
 
 class LoginPage extends StatefulWidget {
+  static bool isShown = false;
+
   const LoginPage({super.key});
 
   @override
@@ -17,6 +22,18 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
+  @override
+  void initState() {
+    super.initState();
+    LoginPage.isShown = true;
+  }
+
+  @override
+  void dispose() {
+    LoginPage.isShown = false;
+    super.dispose();
+  }
+
   final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
   final _authService = AuthService();
@@ -59,9 +76,22 @@ class _LoginPageState extends State<LoginPage> {
           print('Failed to fetch currency: $e');
         }
 
+        // Start the outbox: this also refreshes the catalogue snapshot so the
+        // POS can keep working offline, and drains sales queued earlier.
+        final syncService = SaleSyncService.maybeInstance;
+        if (syncService != null) {
+          await syncService.initialize();
+          unawaited(syncService.handleSignedIn());
+        }
+
+        final role = await _authService.getRole();
+        if (!mounted) return;
+        final Widget destination = role == 'pos'
+            ? const SalesPage()
+            : const HomePage();
         Navigator.pushReplacement(
           context,
-          MaterialPageRoute(builder: (context) => const HomePage()),
+          MaterialPageRoute(builder: (context) => destination),
         );
       } else {
         print("Response Code: ${response.statusCode}");
@@ -72,9 +102,16 @@ class _LoginPageState extends State<LoginPage> {
     } catch (e) {
       print(e);
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('An error occurred: $e')));
+      final offline = e is TimeoutException || e is http.ClientException;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            offline
+                ? 'No internet connection. Signing in requires a connection, but sales already saved on this device will sync once you are back online.'
+                : 'An error occurred: $e',
+          ),
+        ),
+      );
     } finally {
       if (mounted) {
         setState(() {
@@ -96,10 +133,7 @@ class _LoginPageState extends State<LoginPage> {
               children: [
                 ClipRRect(
                   borderRadius: BorderRadius.circular(20),
-                  child: Image.asset(
-                    'assets/fs_logo.png',
-                    height: 160,
-                  ),
+                  child: Image.asset('assets/fs_logo.png', height: 160),
                 ),
                 const SizedBox(height: 32),
                 ContentCard(

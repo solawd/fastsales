@@ -57,10 +57,14 @@ class SalesService extends ApiService {
     return (response as List).map((e) => Sale.fromJson(e)).toList();
   }
 
-  Future<Sale> createSalesTransaction(SaleInput input) async {
+  Future<Sale> createSalesTransaction(
+    SaleInput input, {
+    bool handleAuthRedirect = true,
+  }) async {
     final response = await post(
       '/api/sales_transactions',
       body: input.toJson(),
+      handleAuthRedirect: handleAuthRedirect,
     );
     return Sale.fromJson(response);
   }
@@ -113,11 +117,13 @@ class SalesService extends ApiService {
     String? startDate,
     String? endDate,
     String? staffId,
+    String? locationId,
   }) async {
     final queryParams = {
       if (startDate != null) 'start_date': startDate,
       if (endDate != null) 'end_date': endDate,
       if (staffId != null) 'staff_id': staffId,
+      if (locationId != null) 'location_id': locationId,
     };
     final response = await get(
       '/api/sales/stats/by_staff',

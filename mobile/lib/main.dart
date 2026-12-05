@@ -1,17 +1,82 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'login_page.dart';
-import 'navigator_key.dart';
 
 import 'auth_service.dart';
+import 'home_page.dart';
+import 'login_page.dart';
+import 'navigator_key.dart';
+import 'sales_page.dart';
+import 'offline/connectivity_service.dart';
+import 'offline/offline_store.dart';
+import 'offline/sale_sync_service.dart';
 
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await AuthService().loadCurrencySymbol();
-  runApp(const MyApp());
+  final authService = AuthService();
+  await authService.loadCurrencySymbol();
+
+  final connectivity = ConnectivityPlusService();
+  final store = SharedPreferencesOfflineStore();
+  final syncService = SaleSyncService(
+    store: store,
+    connectivity: connectivity,
+    authService: authService,
+  );
+  SaleSyncService.setInstance(syncService);
+
+  final token = await authService.getToken();
+  Widget startPage = const LoginPage();
+  if (token != null) {
+    final expired = await authService.isTokenExpired();
+    final online = await connectivity.isOnline();
+    if (expired && online) {
+      // An expired session can still be used offline so sales are not blocked;
+      // when the device is online, ask for a sign-in so the queue can drain.
+      startPage = const LoginPage();
+    } else if (await authService.getRole() == 'pos') {
+      // POS users choose a store before selling; the Sales page gates on it.
+      startPage = const SalesPage();
+    } else {
+      startPage = const HomePage();
+    }
+  }
+  // Always load the outbox so queued sales are surfaced on the sign-in screen.
+  await syncService.initialize();
+
+  runApp(MyApp(startPage: startPage));
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class MyApp extends StatefulWidget {
+  final Widget? startPage;
+
+  const MyApp({super.key, this.startPage});
+
+  @override
+  State<MyApp> createState() => _MyAppState();
+}
+
+class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    final syncService = SaleSyncService.maybeInstance;
+    if (syncService == null || !syncService.isInitialized) return;
+    unawaited(syncService.refreshOfflineData());
+    unawaited(syncService.retryNow());
+  }
 
   // This widget is the root of your application.
   @override
@@ -71,7 +136,7 @@ class MyApp extends StatelessWidget {
           ),
         ),
       ),
-      home: const LoginPage(),
+      home: widget.startPage ?? const LoginPage(),
     );
   }
 }

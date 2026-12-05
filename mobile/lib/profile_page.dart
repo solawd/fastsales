@@ -5,6 +5,7 @@ import 'backend/models/staff.dart';
 import 'backend/services/staff_service.dart';
 import 'config.dart';
 import 'login_page.dart';
+import 'offline/sale_sync_service.dart';
 import 'widgets/app_drawer.dart';
 import 'widgets/common_widgets.dart';
 
@@ -110,7 +111,36 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _logout() async {
+    final syncService = SaleSyncService.maybeInstance;
+    final queued =
+        (syncService?.pendingCount ?? 0) + (syncService?.failedCount ?? 0);
+    if (queued > 0) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Unsynced sales'),
+          content: Text(
+            '$queued sale${queued == 1 ? '' : 's'} saved on this device '
+            '${queued == 1 ? 'has' : 'have'} not synced yet. They will stay on '
+            'this device and sync the next time the original staff member '
+            'signs in. Sign out anyway?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Sign out'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true) return;
+    }
     await _authService.deleteToken();
+    SaleSyncService.maybeInstance?.handleSignedOut();
     if (mounted) {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (context) => const LoginPage()),

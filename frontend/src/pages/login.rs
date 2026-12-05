@@ -114,6 +114,11 @@ pub fn LoginPage() -> impl IntoView {
                     if let Ok(Some(storage)) = web_sys::window().unwrap().local_storage() {
                         let _ = storage.set_item("jwt_token", &auth_data.token);
                     }
+                    // Each login starts with a fresh POS store selection.
+                    if let Ok(Some(storage)) = web_sys::window().unwrap().session_storage() {
+                        let _ = storage.remove_item("pos_location_id");
+                        let _ = storage.remove_item("pos_location_name");
+                    }
                     if let Ok(profile) = Request::get("/api/auth/profile")
                         .header("Authorization", &format!("Bearer {}", auth_data.token))
                         .send()

@@ -30,8 +30,9 @@ use handlers::{
 };
 use auth::{admin_middleware, auth_middleware};
 use stock::{
-    create_adjustment, create_location, create_transfer, deactivate_location, list_locations,
-    list_movements, list_stock, my_stock, update_location,
+    create_adjustment, create_location, create_transfer, deactivate_location,
+    list_available_locations, list_locations, list_movements, list_stock, my_stock,
+    update_location,
 };
 use sqlx::PgPool;
 
@@ -44,6 +45,7 @@ use sqlx::PgPool;
         handlers::update_product,
         handlers::delete_product,
         stock::list_locations,
+        stock::list_available_locations,
         stock::create_location,
         stock::update_location,
         stock::deactivate_location,
@@ -292,6 +294,7 @@ async fn main() {
         .route("/staff/:id/transactions", get(get_staff_transactions))
         .route("/staff/:id", put(update_staff))
         .route("/stock/me", get(my_stock))
+        .route("/locations/available", get(list_available_locations))
         .route("/settings", get(get_business_settings))
         // Reference data the POS needs to take payment and price tax.
         .route(

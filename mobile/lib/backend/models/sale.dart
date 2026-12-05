@@ -154,6 +154,13 @@ class PaymentInput {
 
   PaymentInput({required this.method, required this.amountCents});
 
+  factory PaymentInput.fromJson(Map<String, dynamic> json) {
+    return PaymentInput(
+      method: json['method'] ?? 'cash',
+      amountCents: json['amount_cents'] ?? 0,
+    );
+  }
+
   Map<String, dynamic> toJson() => {
     'method': method,
     'amount_cents': amountCents,
@@ -163,6 +170,10 @@ class PaymentInput {
 class SaleInput {
   final String dateAndTime;
   final List<SaleItemInput> saleItems;
+
+  /// Store the sale was made at. When absent the server uses the staff
+  /// member's assigned/default location.
+  final String? locationId;
   final int totalCents;
   final int discount;
   final int totalResolved;
@@ -177,6 +188,7 @@ class SaleInput {
   SaleInput({
     required this.dateAndTime,
     required this.saleItems,
+    this.locationId,
     required this.totalCents,
     required this.discount,
     required this.totalResolved,
@@ -206,7 +218,36 @@ class SaleInput {
     if (customerId != null) {
       data['customer_id'] = customerId;
     }
+    if (locationId != null) {
+      data['location_id'] = locationId;
+    }
     return data;
+  }
+
+  factory SaleInput.fromJson(Map<String, dynamic> json) {
+    return SaleInput(
+      dateAndTime: json['date_and_time'] ?? '',
+      locationId: json['location_id'],
+      saleItems:
+          (json['sale_items'] as List?)
+              ?.map((e) => SaleItemInput.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          const [],
+      totalCents: json['total_cents'] ?? 0,
+      discount: json['discount'] ?? 0,
+      totalResolved: json['total_resolved'] ?? 0,
+      salesChannel: SalesChannel.fromJson(json['sales_channel'] ?? 'mobile'),
+      staffResponsible: json['staff_responsible'] ?? '',
+      companyBranch: json['company_branch'] ?? '',
+      carNumber: json['car_number'] ?? '',
+      receiptNumber: json['receipt_number'] ?? '',
+      customerId: json['customer_id'],
+      payments:
+          (json['payments'] as List?)
+              ?.map((e) => PaymentInput.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          const [],
+    );
   }
 }
 
@@ -285,6 +326,10 @@ class SaleItemInput {
   final String? note;
   final String? saleId;
 
+  /// Captured unit price. The server charges this when present so a price change
+  /// after an offline sale was recorded cannot alter what the customer paid.
+  final int? unitPriceCents;
+
   SaleItemInput({
     required this.productId,
     this.customerId,
@@ -295,7 +340,23 @@ class SaleItemInput {
     required this.totalResolved,
     this.note,
     this.saleId,
+    this.unitPriceCents,
   });
+
+  factory SaleItemInput.fromJson(Map<String, dynamic> json) {
+    return SaleItemInput(
+      productId: json['product_id'] ?? '',
+      customerId: json['customer_id'],
+      dateOfSale: json['date_of_sale'] ?? '',
+      quantity: json['quantity'] ?? 0,
+      discount: json['discount'] ?? 0,
+      totalCents: json['total_cents'] ?? 0,
+      totalResolved: json['total_resolved'] ?? 0,
+      note: json['note'],
+      saleId: json['sale_id'],
+      unitPriceCents: json['unit_price_cents'],
+    );
+  }
 
   Map<String, dynamic> toJson() {
     final Map<String, dynamic> data = {
@@ -310,6 +371,9 @@ class SaleItemInput {
     };
     if (customerId != null) {
       data['customer_id'] = customerId;
+    }
+    if (unitPriceCents != null) {
+      data['unit_price_cents'] = unitPriceCents;
     }
     return data;
   }

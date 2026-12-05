@@ -11,6 +11,10 @@ pub fn Sidebar() -> impl IntoView {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = window().local_storage().unwrap().unwrap().remove_item("jwt_token");
+            if let Some(storage) = window().session_storage().ok().flatten() {
+                let _ = storage.remove_item("pos_location_id");
+                let _ = storage.remove_item("pos_location_name");
+            }
             _navigate("/", Default::default());
         }
     };

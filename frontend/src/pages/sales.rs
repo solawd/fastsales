@@ -481,6 +481,7 @@ pub fn SalesCreatePage() -> impl IntoView {
 
         let input = SaleInput {
             customer_id: if customer_id.get().is_empty() { None } else { Uuid::parse_str(&customer_id.get()).ok() },
+            location_id: None,
             date_and_time: Utc::now(),
             sale_items,
             total_cents: (total_val * 100.0) as i64,

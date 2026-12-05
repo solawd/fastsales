@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../offline/sync_status_banner.dart';
+
 class MainScaffold extends StatelessWidget {
   final Widget body;
   final PreferredSizeWidget? appBar;
@@ -21,7 +23,14 @@ class MainScaffold extends StatelessWidget {
       appBar: appBar,
       drawer: drawer,
       floatingActionButton: floatingActionButton,
-      body: SafeArea(child: body),
+      body: SafeArea(
+        child: Column(
+          children: [
+            const SyncStatusBanner(),
+            Expanded(child: body),
+          ],
+        ),
+      ),
     );
   }
 }

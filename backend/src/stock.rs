@@ -71,6 +71,17 @@ async fn fetch_location(pool: &PgPool, id: Uuid) -> Result<Option<(String, bool)
     Ok(row.map(|row| (row.get("name"), row.get("is_active"))))
 }
 
+/// Resolves an active location, rejecting missing or deactivated ids.
+pub async fn require_active_location(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<(Uuid, String), StatusCode> {
+    match fetch_location(pool, id).await? {
+        Some((name, true)) => Ok((id, name)),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
 async fn default_location(pool: &PgPool) -> Result<(Uuid, String), StatusCode> {
     let row = sqlx::query(
         "SELECT id, name FROM locations WHERE is_active ORDER BY created_at ASC, id ASC LIMIT 1",
@@ -430,6 +441,31 @@ pub async fn list_locations(
 }
 
 #[utoipa::path(
+    get,
+    path = "/api/locations/available",
+    tag = "Locations",
+    security(("bearer_auth" = [])),
+    responses((status = 200, description = "List active locations a POS user can sell from", body = [Location]))
+)]
+pub async fn list_available_locations(
+    State(state): State<AppState>,
+    Extension(_claims): Extension<Claims>,
+) -> Result<Json<Vec<Location>>, StatusCode> {
+    let rows = sqlx::query(
+        "SELECT id, name, code, location_type, address, is_active FROM locations \
+         WHERE is_active ORDER BY name",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(map_db_err)?;
+    let locations = rows
+        .iter()
+        .map(location_from_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(locations))
+}
+
+#[utoipa::path(
     post,
     path = "/api/locations",
     tag = "Locations",
@@ -671,16 +707,24 @@ pub async fn list_stock(
     get,
     path = "/api/stock/me",
     tag = "Stock",
+    params(
+        ("location_id" = Option<String>, Query, description = "Sell-from location UUID; defaults to the caller's assigned location"),
+        ("search" = Option<String>, Query, description = "Product name search")
+    ),
     security(("bearer_auth" = [])),
-    responses((status = 200, description = "Stock levels at the caller's location", body = [StockLevel]))
+    responses((status = 200, description = "Stock levels at the selected (or caller's) location", body = [StockLevel]))
 )]
 pub async fn my_stock(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
+    Query(params): Query<StockQuery>,
 ) -> Result<Json<Vec<StockLevel>>, StatusCode> {
-    let actor = resolve_actor(&state.db, &claims).await?;
+    let location_id = match params.location_id {
+        Some(id) => require_active_location(&state.db, id).await?.0,
+        None => resolve_actor(&state.db, &claims).await?.location_id,
+    };
     Ok(Json(
-        fetch_stock_levels(&state.db, Some(actor.location_id), None).await?,
+        fetch_stock_levels(&state.db, Some(location_id), params.search).await?,
     ))
 }
 
