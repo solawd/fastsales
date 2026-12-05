@@ -13,19 +13,6 @@ use wasm_bindgen_futures::spawn_local;
 
 const PAGE_SIZE: usize = 10;
 
-fn url_encode(value: &str) -> String {
-    let mut encoded = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(byte as char)
-            }
-            _ => encoded.push_str(&format!("%{:02X}", byte)),
-        }
-    }
-    encoded
-}
-
 #[component]
 pub fn TransactionsHistoryPage() -> impl IntoView {
     let now = Utc::now();
@@ -40,6 +27,7 @@ pub fn TransactionsHistoryPage() -> impl IntoView {
     let (page, set_page) = create_signal(1usize);
     let (loading, set_loading) = create_signal(true);
     let (error, set_error) = create_signal(Option::<String>::None);
+    let (downloading, set_downloading) = create_signal(false);
 
     let total_pages = move || ((sales.get().len() + PAGE_SIZE - 1) / PAGE_SIZE).max(1);
     let paged_sales = move || {
@@ -100,15 +88,15 @@ pub fn TransactionsHistoryPage() -> impl IntoView {
                 let url = if admin {
                     format!(
                         "/api/sales_transactions?start_date={}&end_date={}&page=1&limit=1000",
-                        url_encode(&from),
-                        url_encode(&to)
+                        crate::utils::url_encode(&from),
+                        crate::utils::url_encode(&to)
                     )
                 } else {
                     format!(
                         "/api/staff/{}/transactions?start_date={}&end_date={}",
                         staff.id,
-                        url_encode(&from),
-                        url_encode(&to)
+                        crate::utils::url_encode(&from),
+                        crate::utils::url_encode(&to)
                     )
                 };
 
@@ -140,6 +128,38 @@ pub fn TransactionsHistoryPage() -> impl IntoView {
         create_effect(move |_| load());
     }
 
+    let download_report = {
+        let navigate = navigate.clone();
+        move |_| {
+            if downloading.get() {
+                return;
+            }
+            let from = start_date.get();
+            let to = end_date.get();
+            let navigate = navigate.clone();
+            set_error.set(None);
+            set_downloading.set(true);
+
+            #[cfg(target_arch = "wasm32")]
+            spawn_local(async move {
+                match crate::utils::download_sales_report(&from, &to).await {
+                    Ok(()) => {}
+                    Err(message) if message == "SESSION_EXPIRED" => {
+                        navigate("/", Default::default())
+                    }
+                    Err(message) => set_error.set(Some(message)),
+                }
+                set_downloading.set(false);
+            });
+
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = (from, to, navigate);
+                set_downloading.set(false);
+            }
+        }
+    };
+
     let can_prev = move || page.get() > 1;
     let can_next = move || page.get() < total_pages();
     let prev_click = move |_| set_page.update(|p| *p = p.saturating_sub(1).max(1));
@@ -150,7 +170,7 @@ pub fn TransactionsHistoryPage() -> impl IntoView {
     view! {
         <div>
             <div style="margin-bottom: 2rem;">
-                <h1 style="font-size: 2rem; font-weight: 700; color: var(--text-heading); margin: 0;">"Transactions History"</h1>
+                <h1 style="font-size: 2rem; font-weight: 700; color: var(--text-heading); margin: 0;">"Sales History"</h1>
                 <p style="color: var(--text-muted); margin: 0.25rem 0 0;">
                     {move || if is_admin.get() { "All recorded transactions in the selected period" } else { "Your recorded transactions in the selected period" }}
                 </p>
@@ -182,6 +202,19 @@ pub fn TransactionsHistoryPage() -> impl IntoView {
                         style="padding: 0.75rem 1.5rem; background-color: var(--brand-primary); color: white; border-radius: var(--radius-md); border: none; font-weight: 600; cursor: pointer;"
                     >
                         "Filter"
+                    </button>
+                    <button
+                        on:click=download_report
+                        disabled=move || downloading.get()
+                        title="Download this period as a PDF sales report"
+                        style=move || format!(
+                            "gap: 0.5rem; padding: 0 1.1rem; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--bg-surface); color: var(--text-heading); font-weight: 600; cursor: {}; opacity: {};",
+                            if downloading.get() { "progress" } else { "pointer" },
+                            if downloading.get() { "0.65" } else { "1" }
+                        )
+                    >
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                        {move || if downloading.get() { "Preparing..." } else { "Download Report" }}
                     </button>
                 </div>
             </div>

@@ -27,3 +27,4 @@ leptos_config = "0.6"
 leptos_meta = { version = "0.6", features = ["ssr"] }
 leptos_router = { version = "0.6", features = ["ssr"] }
 serde_json = "1"
+printpdf = { version = "0.7", features = ["embedded_images"] }

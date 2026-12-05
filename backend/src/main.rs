@@ -18,6 +18,7 @@ mod handlers;
 mod auth;
 mod stock;
 mod accounting;
+mod reports;
 
 use handlers::{
     create_customer, create_product, create_sale, create_staff, delete_customer, delete_product,
@@ -100,7 +101,8 @@ use sqlx::PgPool;
         accounting::get_close_checklist,
         accounting::close_period,
         accounting::reopen_period,
-        accounting::get_reconciliation
+        accounting::get_reconciliation,
+        reports::sales_report_pdf
     ),
     components(schemas(
         shared::models::Product,
@@ -291,6 +293,7 @@ async fn main() {
             get(get_sales_transaction).delete(void_sales_transaction),
         )
         .route("/sales/stats/by_staff", get(get_sales_by_staff))
+        .route("/reports/sales.pdf", get(reports::sales_report_pdf))
         .route("/staff/:id/transactions", get(get_staff_transactions))
         .route("/staff/:id", put(update_staff))
         .route("/stock/me", get(my_stock))

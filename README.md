@@ -19,7 +19,7 @@ FastSales is a sales management system with a Rust API, a Leptos web interface, 
 - Sales transaction creation, editing, deletion, and detail views
 - Legacy single-item sales support
 - Paginated Transactions browser with search, date and store filters, customer/cashier/store columns, and click-through details
-- Transactions History page with start/end date pickers, available to admins and POS staff
+- Sales History page (`/transactions-history`) with start/end date pickers for admins and POS staff, and a **Download Report** button that exports the filtered period as a branded PDF sales report
 - Staff management with Admin/Accountant/POS roles, location assignment, and staff transaction history
 - Business settings for the receipt business name, farewell message, tax identity, and the `Enable Taxation` switch
 - Dedicated POS portal with a product cart, payment method selection, tendered amount and change, and paginated recent sales (10 per page)
@@ -544,6 +544,7 @@ curl http://127.0.0.1:3000/api/products \
 | Locations | Any staff: `GET /api/locations/available` (active stores for the POS picker); admin only: `GET/POST /api/locations`, `PUT/DELETE /api/locations/:id` |
 | Stock | Admin only: `GET /api/stock`, `POST /api/stock/adjustments`, `POST /api/stock/transfers`, `GET /api/stock/movements`; any authenticated staff: `GET /api/stock/me` (optional `location_id`) |
 | Sales reports | Admin only: today's/weekly stats, top products, product sales summaries, and the per-store breakdown; every report accepts an optional `location_id` filter |
+| Sales report PDF | Any staff: `GET /api/reports/sales.pdf?start_date=&end_date=` (optional `location_id`, `query`; POS accounts are limited to their own sales). Returns `application/pdf` as a download |
 | Staff | Admin only: `GET/POST /api/staff`, `GET/DELETE /api/staff/:id`; any staff: update own profile via `PUT /api/staff/:id` (role and location cannot be changed by POS staff) |
 | Files | Admin only: `POST /api/upload` |
 | Configuration | Any staff: `GET /api/currency`, `GET /api/settings`, `GET /api/accounting/payment-methods`, `GET /api/accounting/tax-codes`; admin only: `PUT /api/settings` |
@@ -558,12 +559,31 @@ The following report routes are exposed by the backend:
 - `GET /api/sales/stats/by_location` — today's (or the requested range's) totals grouped by store
 - `GET /api/sales/stats/by_staff` (POS accounts are limited to their own summary)
 - `GET /api/staff/:id/transactions` (POS accounts are limited to their own transactions)
+- `GET /api/reports/sales.pdf` — the exported Sales History report described below
 
 Every route above accepts an optional `location_id` query parameter, as does
 `GET /api/sales_transactions`. Omitting it reports on all stores, which is the default in
 the web interface. The store filter only ever narrows what the caller's role already
 allows, so a POS account still sees nothing but its own sales. `Sales Count` is a count of
 transactions, not of line items.
+
+### Sales History PDF report
+
+**Download Report** on `/transactions-history` calls `GET /api/reports/sales.pdf` with the dates in the
+filter panel and saves `fastsales-sales-report-<start>-to-<end>.pdf`. The server renders the PDF (A4,
+`printpdf`, built-in Helvetica, logo embedded from `frontend/assets/fs_logo.png`), so the download works
+the same in every browser and needs no client-side PDF library:
+
+- Header band with the logo, business identity (address, phone, TIN, VAT number) and the period.
+- Meta strip: period, stores covered, generation timestamp, and who generated it.
+- Summary cards: transactions, gross sales, discounts, tax included in the sales, net sales, average sale.
+- Top products by revenue with quantity, revenue and share.
+- Every transaction in the period with the same filters as the page (date, receipt, customer, cashier,
+  channel, total); voided sales are listed and tagged **VOID** but excluded from all totals.
+- The business farewell message and `Page X of Y` on every page.
+
+POS accounts get a report of their own sales only, exactly like the on-screen list. The report is capped
+at 2 000 transactions, and a note is printed when the period exceeds that.
 
 ## API documentation
 

@@ -79,7 +79,7 @@ pub fn Sidebar() -> impl IntoView {
                     <li>
                         <A href="/transactions-history" class={move || if location.pathname.get().starts_with("/transactions-history") { "sidebar-link active" } else { "sidebar-link" }}>
                             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5h5"></path><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"></path><polyline points="12 7 12 12 15 15"></polyline></svg>
-                            "Transactions History"
+                            "Sales History"
                         </A>
                     </li>
                     <Show when=move || role.get() == "admin">
