@@ -73,6 +73,9 @@ class Sale {
   final String carNumber;
   final String receiptNumber;
   final String? customerId; // UUID
+  final String? customerName;
+  final String? staffName;
+  final String? locationName;
   final String status;
   final String invoiceNumber;
   final List<Payment> payments;
@@ -91,6 +94,9 @@ class Sale {
     required this.carNumber,
     required this.receiptNumber,
     this.customerId,
+    this.customerName,
+    this.staffName,
+    this.locationName,
     this.status = 'posted',
     this.invoiceNumber = '',
     this.payments = const [],
@@ -115,6 +121,9 @@ class Sale {
       carNumber: json['car_number'] ?? '',
       receiptNumber: json['receipt_number'] ?? '',
       customerId: json['customer_id'],
+      customerName: json['customer_name'],
+      staffName: json['staff_name'],
+      locationName: json['location_name'],
       status: json['status'] ?? 'posted',
       invoiceNumber: json['invoice_number'] ?? '',
       payments:
@@ -144,6 +153,9 @@ class Sale {
       'car_number': carNumber,
       'receipt_number': receiptNumber,
       'customer_id': customerId,
+      'customer_name': customerName,
+      'staff_name': staffName,
+      'location_name': locationName,
     };
   }
 }

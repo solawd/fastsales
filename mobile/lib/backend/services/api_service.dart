@@ -8,6 +8,7 @@ import '../../auth_service.dart';
 import '../../config.dart';
 import '../../login_page.dart';
 import '../../navigator_key.dart';
+import '../../utils/session_clock.dart';
 
 /// A request that never reached the server (offline, DNS failure, timeout).
 /// Callers can safely retry these.
@@ -123,10 +124,20 @@ class ApiService {
     }
   }
 
+  /// The backend answers 4xx with a plain-text reason; prefer it over the
+  /// generic guidance so the user sees what actually failed.
+  String? _serverMessage(http.Response response) {
+    final text = response.body.trim();
+    return text.isEmpty ? null : text;
+  }
+
   Future<dynamic> _handleResponse(
     http.Response response, {
     bool handleAuthRedirect = true,
   }) async {
+    // Every response carries the server clock; using it keeps session expiry
+    // decisions correct even when the device date is wrong.
+    SessionClock.instance.recordServerDate(response.headers['date']);
     if (response.statusCode >= 200 && response.statusCode < 300) {
       if (response.body.isEmpty) return null;
       return jsonDecode(response.body);
@@ -142,16 +153,19 @@ class ApiService {
     } else if (response.statusCode == 409) {
       throw const StockConflictException();
     } else if (response.statusCode == 400) {
-      throw const ApiException(
+      throw ApiException(
         400,
-        'The request was rejected. If you are selling, the selected store may '
-        'no longer be active — choose a store again.',
+        _serverMessage(response) ??
+            'The sale was rejected. The store may no longer be active, or the '
+                'sale is outside the open accounting periods — ask an '
+                'administrator to check.',
       );
     } else if (response.statusCode == 422) {
-      throw const ApiException(
+      throw ApiException(
         422,
-        'The sale could not be posted to the ledger. The accounting period may '
-        'be closed. Please contact an administrator.',
+        _serverMessage(response) ??
+            'The sale could not be posted to the ledger. The accounting period '
+                'may be closed. Please contact an administrator.',
       );
     } else {
       throw ApiException(

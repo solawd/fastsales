@@ -2,6 +2,7 @@ use axum::{
     Json,
     extract::{Path, State, Extension, Query},
     http::StatusCode,
+    response::{IntoResponse, Response},
 };
 
 
@@ -810,9 +811,12 @@ pub async fn create_sales_transaction(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
     Json(input): Json<shared::models::SaleInput>,
-) -> Result<(StatusCode, Json<shared::models::Sale>), StatusCode> {
+) -> Result<(StatusCode, Json<shared::models::Sale>), ApiFailure> {
     if input.sale_items.is_empty() {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(ApiFailure::new(
+            StatusCode::BAD_REQUEST,
+            "The sale must contain at least one item.",
+        ));
     }
     let is_admin = StaffRole::from_str(&claims.role)
         .map(|role| role.is_admin())
@@ -843,17 +847,19 @@ pub async fn create_sales_transaction(
     let mut tx = state.db.begin().await.map_err(map_db_err)?;
     let settings = accounting::load_settings(&state.db).await.map_err(|(status, message)| {
         eprintln!("accounting settings: {message}");
-        status
+        ApiFailure::new(status, message)
     })?;
 
     if !input.receipt_number.is_empty() {
         let existing = sqlx::query(
             "SELECT sales.*, \
                 NULLIF(TRIM(COALESCE(customers.first_name, '') || ' ' || COALESCE(customers.last_name, '')), '') AS customer_name, \
-                NULLIF(TRIM(COALESCE(staff.first_name, '') || ' ' || COALESCE(staff.last_name, '')), '') AS staff_name \
+                NULLIF(TRIM(COALESCE(staff.first_name, '') || ' ' || COALESCE(staff.last_name, '')), '') AS staff_name, \
+             locations.name AS location_name \
              FROM sales \
              LEFT JOIN customers ON sales.customer_id = customers.id \
              LEFT JOIN staff ON sales.staff_responsible = staff.id \
+             LEFT JOIN locations ON locations.id = sales.location_id \
              WHERE sales.location_id = $1 AND sales.receipt_number = $2",
         )
         .bind(sale_actor.location_id)
@@ -1019,24 +1025,19 @@ pub async fn create_sales_transaction(
             .await
             .map_err(|(status, message)| {
                 eprintln!("posting sale {sale_id}: {message}");
-                // The sale itself is valid but the ledger will not accept it (closed
-                // period, missing period). 422 lets the POS say so instead of blaming
-                // stock, which also answers with 409.
-                if status == StatusCode::CONFLICT {
-                    StatusCode::UNPROCESSABLE_ENTITY
-                } else {
-                    status
-                }
+                ApiFailure::new(ledger_rejection_status(status), message)
             })?;
     }
 
     let row = sqlx::query(
         "SELECT sales.*, \
                 NULLIF(TRIM(COALESCE(customers.first_name, '') || ' ' || COALESCE(customers.last_name, '')), '') AS customer_name, \
-                NULLIF(TRIM(COALESCE(staff.first_name, '') || ' ' || COALESCE(staff.last_name, '')), '') AS staff_name \
+                NULLIF(TRIM(COALESCE(staff.first_name, '') || ' ' || COALESCE(staff.last_name, '')), '') AS staff_name, \
+            locations.name AS location_name \
          FROM sales \
          LEFT JOIN customers ON sales.customer_id = customers.id \
          LEFT JOIN staff ON sales.staff_responsible = staff.id \
+         LEFT JOIN locations ON locations.id = sales.location_id \
          WHERE sales.id = $1",
     )
     .bind(sale_id)
@@ -1267,10 +1268,12 @@ pub async fn list_sales_transactions(
         .unwrap_or(false);
     let mut query = "SELECT sales.*, \
             NULLIF(TRIM(COALESCE(customers.first_name, '') || ' ' || COALESCE(customers.last_name, '')), '') AS customer_name, \
-            NULLIF(TRIM(COALESCE(staff.first_name, '') || ' ' || COALESCE(staff.last_name, '')), '') AS staff_name \
+            NULLIF(TRIM(COALESCE(staff.first_name, '') || ' ' || COALESCE(staff.last_name, '')), '') AS staff_name, \
+            locations.name AS location_name \
          FROM sales \
          LEFT JOIN customers ON sales.customer_id = customers.id \
-         LEFT JOIN staff ON sales.staff_responsible = staff.id"
+         LEFT JOIN staff ON sales.staff_responsible = staff.id \
+         LEFT JOIN locations ON locations.id = sales.location_id"
         .to_string();
     let mut conditions = Vec::new();
     let mut args = Vec::new();
@@ -1376,10 +1379,12 @@ pub async fn get_sales_transaction(
     let row = sqlx::query(
         "SELECT sales.*, \
             NULLIF(TRIM(COALESCE(customers.first_name, '') || ' ' || COALESCE(customers.last_name, '')), '') AS customer_name, \
-            NULLIF(TRIM(COALESCE(staff.first_name, '') || ' ' || COALESCE(staff.last_name, '')), '') AS staff_name \
+            NULLIF(TRIM(COALESCE(staff.first_name, '') || ' ' || COALESCE(staff.last_name, '')), '') AS staff_name, \
+            locations.name AS location_name \
          FROM sales \
          LEFT JOIN customers ON sales.customer_id = customers.id \
          LEFT JOIN staff ON sales.staff_responsible = staff.id \
+         LEFT JOIN locations ON locations.id = sales.location_id \
          WHERE sales.id = $1",
     )
     .bind(id)
@@ -2829,6 +2834,7 @@ fn sale_from_row(row: &PgRow) -> Result<Sale, StatusCode> {
         receipt_number: row.get("receipt_number"),
         customer_name: row.try_get("customer_name").unwrap_or(None),
         staff_name: row.try_get("staff_name").unwrap_or(None),
+        location_name: row.try_get("location_name").unwrap_or(None),
         status: row
             .try_get::<String, _>("status")
             .ok()
@@ -2855,6 +2861,54 @@ fn staff_from_row(row: &PgRow) -> Staff {
         role: StaffRole::from_str(&role).unwrap_or(StaffRole::Pos),
         location_id: row.try_get("location_id").ok().flatten(),
         location_name: row.try_get("location_name").ok().flatten(),
+    }
+}
+
+/// Maps a ledger rejection onto the status the POS understands.
+///
+/// The sale itself is valid but the ledger will not accept it (closed period,
+/// missing period). 422 lets the POS say so instead of blaming stock, which
+/// also answers with 409.
+fn ledger_rejection_status(status: StatusCode) -> StatusCode {
+    if status == StatusCode::CONFLICT {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        status
+    }
+}
+
+/// Handler error that keeps the reason in the response body, so clients such as
+/// the POS can explain why a request was rejected instead of guessing.
+pub struct ApiFailure {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiFailure {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<StatusCode> for ApiFailure {
+    fn from(status: StatusCode) -> Self {
+        let message = status.canonical_reason().unwrap_or("Request failed");
+        Self::new(status, message)
+    }
+}
+
+impl From<(StatusCode, String)> for ApiFailure {
+    fn from((status, message): (StatusCode, String)) -> Self {
+        Self::new(status, message)
+    }
+}
+
+impl IntoResponse for ApiFailure {
+    fn into_response(self) -> Response {
+        (self.status, self.message).into_response()
     }
 }
 
@@ -2924,4 +2978,46 @@ pub async fn upload_file(
         }
     }
     Err(StatusCode::BAD_REQUEST)
+}
+
+#[cfg(test)]
+mod api_failure_tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    #[tokio::test]
+    async fn keeps_status_and_reason_in_the_body() {
+        let response = ApiFailure::new(
+            StatusCode::BAD_REQUEST,
+            "No fiscal period covers 2029-05-05; create the period before posting",
+        )
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), 1024)
+            .await
+            .expect("body should be readable");
+        assert_eq!(
+            std::str::from_utf8(&body).unwrap(),
+            "No fiscal period covers 2029-05-05; create the period before posting"
+        );
+    }
+
+    #[test]
+    fn status_only_errors_still_carry_a_reason() {
+        let response = ApiFailure::from(StatusCode::UNAUTHORIZED).into_response();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn ledger_conflicts_map_to_unprocessable_entity() {
+        assert_eq!(
+            ledger_rejection_status(StatusCode::CONFLICT),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            ledger_rejection_status(StatusCode::BAD_REQUEST),
+            StatusCode::BAD_REQUEST
+        );
+    }
 }
