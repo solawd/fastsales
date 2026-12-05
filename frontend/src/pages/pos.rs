@@ -734,6 +734,12 @@ pub fn PosPage() -> impl IntoView {
                                         <span style="font-size: 0.8rem; color: var(--text-muted);">
                                             {move || if product_type == ProductType::Service {
                                                 "Service".to_string()
+                                            } else if !stock_attempted.get() {
+                                                "Checking stock…".to_string()
+                                            } else if !stock_loaded.get() {
+                                                // available_count falls back to i64::MAX so sales
+                                                // are not blocked; never print that sentinel.
+                                                "Stock unavailable".to_string()
                                             } else {
                                                 format!("{} available here", available_count(product_id))
                                             }}
